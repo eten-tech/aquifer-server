@@ -51,4 +51,5 @@ public enum UserRole
     ReportViewer = 5,
     CommunityReviewer = 6,
     Reviewer = 7,
+    AssistantPublisher = 8,
 }

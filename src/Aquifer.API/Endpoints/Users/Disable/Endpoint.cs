@@ -33,7 +33,8 @@ public class Endpoint(
             return;
         }
 
-        if (userToDisable.Role is UserRole.Publisher or UserRole.Admin && currentUser.Role != UserRole.Admin)
+        if ((userToDisable.Role is UserRole.Publisher or UserRole.AssistantPublisher or UserRole.Admin) &&
+            currentUser.Role != UserRole.Admin)
         {
             await SendForbiddenAsync(ct);
             return;

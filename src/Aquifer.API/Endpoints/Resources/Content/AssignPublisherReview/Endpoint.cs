@@ -79,7 +79,7 @@ public class Endpoint(AquiferDbContext dbContext, IResourceHistoryService histor
             ThrowEntityNotFoundError<Request>(r => r.AssignedUserId);
         }
 
-        if (assignedUser.Role != UserRole.Publisher)
+        if (assignedUser.Role is not (UserRole.Publisher or UserRole.AssistantPublisher))
         {
             ThrowError("Assigned user must be a publisher.");
         }

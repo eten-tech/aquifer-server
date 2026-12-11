@@ -113,7 +113,7 @@ public class Endpoint(AquiferDbContext dbContext, IUserService userService, IRes
         {
             draftVersion.AssignedUserId = project.CompanyLeadUserId;
         }
-        else if (user.Role is UserRole.Manager or UserRole.Publisher)
+        else if (user.Role is UserRole.Manager or UserRole.Publisher or UserRole.AssistantPublisher)
         {
             draftVersion.AssignedUserId = user.Id;
         }

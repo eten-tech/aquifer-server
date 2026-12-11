@@ -25,7 +25,7 @@ public class Endpoint(AquiferDbContext dbContext, IUserService userService, IRes
         var draftVersions = await GetDraftVersionsAsync(contentIds, ct);
 
         var user = await userService.GetUserFromJwtAsync(ct);
-        var isPublisher = user.Role == UserRole.Publisher;
+        var isPublisher = user.Role is UserRole.Publisher or UserRole.AssistantPublisher;
         foreach (var draftVersion in draftVersions)
         {
             await ValidateAssignedUserAsync(user, request.AssignedUserId, isPublisher, draftVersion, ct);
@@ -121,7 +121,11 @@ public class Endpoint(AquiferDbContext dbContext, IUserService userService, IRes
         {
             var assignedUser = await dbContext.Users
                 .AsTracking()
-                .SingleOrDefaultAsync(u => u.Id == assignedUserId && u.Enabled && u.Role == UserRole.Publisher, ct);
+                .SingleOrDefaultAsync(
+                    u => u.Id == assignedUserId &&
+                        u.Enabled &&
+                        (u.Role == UserRole.Publisher || u.Role == UserRole.AssistantPublisher),
+                    ct);
 
             if (assignedUser is null)
             {

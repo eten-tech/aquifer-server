@@ -1,4 +1,3 @@
-using Aquifer.Common.Services.Caching;
 using Aquifer.Data;
 using Aquifer.Data.Entities;
 using FastEndpoints;
@@ -6,24 +5,17 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Aquifer.API.Endpoints.Resources.Content.TranslationExchange.Get;
 
-public class Endpoint(AquiferDbContext dbContext, ICachingApiKeyService apiKeyService)
-    : Endpoint<Request, Response>
+public class Endpoint(AquiferDbContext dbContext) : Endpoint<Request, Response>
 {
     public override void Configure()
     {
         Get("/resources/content/{ContentId}/translation-exchange");
         AllowAnonymous();
+        PreProcessor<TranslationExchangeApiKeyPreProcessor<Request>>();
     }
 
     public override async Task HandleAsync(Request request, CancellationToken ct)
     {
-        var apiKey = apiKeyService.CurrentApiKey;
-        if (!apiKey.HasScope(ApiKeyScope.TranslationExchange))
-        {
-            await SendUnauthorizedAsync(ct);
-            return;
-        }
-
         var content = await dbContext.ResourceContents
             .AsNoTracking()
             .Where(rc => rc.Id == request.ContentId)

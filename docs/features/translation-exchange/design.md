@@ -138,8 +138,9 @@ history row are written only when `CreateDraft` is false;
    `ApiKeyScope.TranslationExchange`. Shared middleware stays free of
    product-specific path hardcoding; Public.API and Well.API leave
    overrides empty.
-3. Endpoints call `HasScope(ApiKeyScope.TranslationExchange)` after
-   middleware admits the key (`TranslationExchange`, `All`, or `Admin`).
+3. Both endpoints share `TranslationExchangeApiKeyPreProcessor`, which
+   calls `HasScope(ApiKeyScope.TranslationExchange)` after middleware
+   admits the key (`TranslationExchange`, `All`, or `Admin`).
    `InternalApi`-only keys receive 401.
 4. Config: `TranslationExchange:ServiceUserId` — the Users row recorded on
    history. Required and validated once on first use (must exist in

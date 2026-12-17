@@ -1,7 +1,6 @@
 using System.Text;
 using Aquifer.API.Configuration;
 using Aquifer.API.Services;
-using Aquifer.Common.Services.Caching;
 using Aquifer.Common.Tiptap;
 using Aquifer.Common.Utilities;
 using Aquifer.Data;
@@ -15,7 +14,6 @@ namespace Aquifer.API.Endpoints.Resources.Content.TranslationExchange.Put;
 
 public class Endpoint(
     AquiferDbContext dbContext,
-    ICachingApiKeyService apiKeyService,
     IResourceHistoryService historyService,
     IOptions<ConfigurationOptions> configurationOptions,
     ITranslationExchangeServiceUserValidator serviceUserValidator) : Endpoint<Request, Response>
@@ -24,17 +22,11 @@ public class Endpoint(
     {
         Put("/resources/content/{BaseContentId}/translation-exchange");
         AllowAnonymous();
+        PreProcessor<TranslationExchangeApiKeyPreProcessor<Request>>();
     }
 
     public override async Task HandleAsync(Request request, CancellationToken ct)
     {
-        var apiKey = apiKeyService.CurrentApiKey;
-        if (!apiKey.HasScope(ApiKeyScope.TranslationExchange))
-        {
-            await SendUnauthorizedAsync(ct);
-            return;
-        }
-
         await serviceUserValidator.EnsureConfiguredAsync(ct);
 
         var serviceUserId = configurationOptions.Value.TranslationExchange!.ServiceUserId;

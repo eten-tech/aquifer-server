@@ -1,5 +1,7 @@
 ﻿<Project Sdk="Microsoft.VisualStudio.JavaScript.Sdk/1.0.1184077">
     <PropertyGroup>
+        <!-- Clean runs before Build on no-incremental builds; install first so tsc exists for npm run clean. -->
+        <CleanCommand>npm install &amp;&amp; npm run clean</CleanCommand>
         <BuildCommand>npm install &amp;&amp; npm upgrade aquifer-tiptap &amp;&amp; npx esbuild node_modules/aquifer-tiptap/src/TiptapUtilities.ts --bundle --outfile=dist/TiptapUtilities.js --platform=node --target=node12</BuildCommand>
     </PropertyGroup>
     <ItemGroup>

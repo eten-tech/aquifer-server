@@ -145,7 +145,8 @@ translations per language (not resource content).
   `CompanyReviewers` define what they work on.
 - **`Users`** — Internal users. `ProviderId` is the Auth0 subject;
   `Role` (Editor / Manager / Publisher / Admin / ReportViewer /
-  CommunityReviewer / Reviewer) drives authorization in `Aquifer.API`.
+  CommunityReviewer / Reviewer / AssistantPublisher) drives authorization in
+  `Aquifer.API`.
 - **`Projects`** — A unit of contracted translation work: source→target
   language, owning company, project manager, word counts, quoted cost,
   projected/actual dates. **`ProjectResourceContents`** is the join table of

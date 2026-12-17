@@ -19,10 +19,33 @@ public sealed class EndpointTests(App _app) : TestBase<App>
     /// </summary>
     private const int PublishedEnglishContentId = 1890;
 
+    // Parallel tests must not claim the same unused language.
+    private static readonly SemaphoreSlim s_languageGate = new(1, 1);
+    private static Queue<string>? s_unusedLanguageCodes;
+
     // Small fixture with bibleReference + resourceReference marks (avoids GETting the large 1890 blob).
     // lang=json
     private const string FixtureTiptap =
         """[{"tiptap":{"type":"doc","content":[{"type":"paragraph","attrs":{},"content":[{"type":"text","text":"Hello ("},{"type":"text","marks":[{"type":"bibleReference","attrs":{"verses":[{"startVerse":1004016001,"endVerse":1004016040}]}}],"text":"Nm 16:1-40"},{"type":"text","text":"). See "},{"type":"text","marks":[{"type":"resourceReference","attrs":{"resourceId":"1242","resourceType":"TyndaleBibleDictionary"}}],"text":"Aaron"},{"type":"text","text":"."}]}]}}]""";
+
+    private async Task<string> TakeUnusedTargetLanguageAsync()
+    {
+        await s_languageGate.WaitAsync();
+        try
+        {
+            if (s_unusedLanguageCodes is null || s_unusedLanguageCodes.Count == 0)
+            {
+                var codes = await _app.GetUnusedTranslationTargetLanguageCodesAsync(PublishedEnglishContentId, 8);
+                s_unusedLanguageCodes = new Queue<string>(codes);
+            }
+
+            return s_unusedLanguageCodes.Dequeue();
+        }
+        finally
+        {
+            s_languageGate.Release();
+        }
+    }
 
     [Fact]
     public async Task Get_NoApiKey_ShouldReturnUnauthorized()
@@ -64,8 +87,7 @@ public sealed class EndpointTests(App _app) : TestBase<App>
         Assert.SkipWhen(_app.TranslationExchangeClient is null, "No TranslationExchange/All/Admin API key in database.");
 
         var client = _app.TranslationExchangeClient!;
-        // Publish a small fixture first — avoid GETting the large English 1890 Content blob in CI.
-        const string targetLanguage = "ail";
+        var targetLanguage = await TakeUnusedTargetLanguageAsync();
         var (putResponse, putResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(
             new PutRequest
             {
@@ -127,13 +149,12 @@ public sealed class EndpointTests(App _app) : TestBase<App>
         Assert.SkipWhen(_app.TranslationExchangeClient is null, "No TranslationExchange/All/Admin API key in database.");
 
         var client = _app.TranslationExchangeClient!;
-        // Uncommon ISO 639-3 so we do not collide with human drafts in shared QA data.
-        const string targetLanguage = "tzm";
+        var targetLanguage = await TakeUnusedTargetLanguageAsync();
         var putBody = new PutRequest
         {
             BaseContentId = PublishedEnglishContentId,
             LanguageCode = targetLanguage,
-            DisplayName = "Exchange round-trip fixture (tzm)",
+            DisplayName = $"Exchange round-trip fixture ({targetLanguage})",
             TiptapJsonArrayString = FixtureTiptap,
             As = TranslationExchangeWriteMode.Published,
         };
@@ -173,7 +194,7 @@ public sealed class EndpointTests(App _app) : TestBase<App>
         Assert.SkipWhen(_app.TranslationExchangeClient is null, "No TranslationExchange/All/Admin API key in database.");
 
         var client = _app.TranslationExchangeClient!;
-        const string targetLanguage = "tmh";
+        var targetLanguage = await TakeUnusedTargetLanguageAsync();
         var putBody = new PutRequest
         {
             BaseContentId = PublishedEnglishContentId,

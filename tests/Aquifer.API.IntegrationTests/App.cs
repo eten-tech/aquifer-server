@@ -195,6 +195,50 @@ public sealed class App : AppFixture<Program>
     }
 
     /// <summary>
+    /// ISO 639-3 codes that exist in Languages and have no Text ResourceContent yet for
+    /// the resource behind <paramref name="baseContentId"/> (avoids 400 unknown language
+    /// and reduces 409 collisions with human drafts).
+    /// </summary>
+    public async Task<IReadOnlyList<string>> GetUnusedTranslationTargetLanguageCodesAsync(
+        int baseContentId,
+        int count,
+        CancellationToken ct = default)
+    {
+        using var scope = Services.GetRequiredService<IServiceScopeFactory>().CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AquiferDbContext>();
+
+        var resourceId = await dbContext.ResourceContents
+            .AsNoTracking()
+            .Where(rc => rc.Id == baseContentId)
+            .Select(rc => (int?)rc.ResourceId)
+            .SingleOrDefaultAsync(ct)
+            ?? throw new InvalidOperationException($"ResourceContent {baseContentId} not found.");
+
+        var occupiedLanguageIds = await dbContext.ResourceContents
+            .AsNoTracking()
+            .Where(rc => rc.ResourceId == resourceId && rc.MediaType == ResourceContentMediaType.Text)
+            .Select(rc => rc.LanguageId)
+            .Distinct()
+            .ToListAsync(ct);
+
+        var codes = await dbContext.Languages
+            .AsNoTracking()
+            .Where(l => !occupiedLanguageIds.Contains(l.Id))
+            .OrderBy(l => l.Id)
+            .Select(l => l.ISO6393Code)
+            .Take(count)
+            .ToListAsync(ct);
+
+        if (codes.Count < count)
+        {
+            throw new InvalidOperationException(
+                $"Need {count} unused target languages for ResourceContent {baseContentId}, found {codes.Count}.");
+        }
+
+        return codes;
+    }
+
+    /// <summary>
     /// QA DBs do not guarantee Users.Id = 1. Resolve a real id (env override, publisher
     /// integration user, or any Users row) and assign it on the API options instance.
     /// </summary>

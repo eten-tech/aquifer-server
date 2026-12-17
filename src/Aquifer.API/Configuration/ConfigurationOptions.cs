@@ -12,6 +12,20 @@ public class ConfigurationOptions
     public required NotificationOptions NotificationOptions { get; init; }
     public required string KeyVaultUri { get; init; }
     public required UploadOptions Upload { get; init; }
+
+    /// <summary>
+    /// Service user recorded on history rows for Relay translation exchange
+    /// (GAI-11824). Required when those endpoints are used.
+    /// </summary>
+    public TranslationExchangeOptions? TranslationExchange { get; init; }
+}
+
+public class TranslationExchangeOptions
+{
+    /// <summary>
+    /// Users.Id used for status / assignment history on service writes.
+    /// </summary>
+    public required int ServiceUserId { get; init; }
 }
 
 public class NotificationOptions

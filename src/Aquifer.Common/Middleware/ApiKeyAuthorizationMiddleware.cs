@@ -30,6 +30,17 @@ public class ApiKeyAuthorizationMiddleware(RequestDelegate _next, IOptions<ApiKe
 
         var scopedApiKey = await cachingApiKeyService.GetApiKeyAsync(apiKeyToValidate, _options.Value.Scope, context.RequestAborted);
 
+        // Translation-exchange routes also admit a dedicated TranslationExchange
+        // key (GAI-11824) without opening the rest of the Internal API to it.
+        if (scopedApiKey is null &&
+            context.Request.Path.Value?.Contains("/translation-exchange", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            scopedApiKey = await cachingApiKeyService.GetApiKeyAsync(
+                apiKeyToValidate,
+                ApiKeyScope.TranslationExchange,
+                context.RequestAborted);
+        }
+
         if (scopedApiKey is null)
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;

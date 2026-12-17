@@ -1,11 +1,10 @@
 using Aquifer.API.Common;
+using Aquifer.API.Endpoints.Resources.Content.TranslationExchange;
 using Aquifer.API.Services;
 using Aquifer.Common.Messages.Publishers;
 using Aquifer.Data;
-using Aquifer.Data.Entities;
 using Aquifer.Data.Services;
 using FastEndpoints;
-using Microsoft.EntityFrameworkCore;
 
 namespace Aquifer.API.Endpoints.Resources.Content.Publish;
 
@@ -28,12 +27,11 @@ public class Endpoint(
             ThrowError(Helpers.InvalidUserIdResponse);
         }
 
-        // List<ScoreResourceContentVersionSimilarityMessage> similarityScoreMessages = [];
         var contentIds = request.ContentId is not null ? [(int)request.ContentId] : request.ContentIds!;
 
         foreach (var contentId in contentIds)
         {
-            var (mostRecentContentVersion, currentlyPublishedVersion, currentDraftVersion) =
+            var (mostRecentContentVersion, _, currentDraftVersion) =
                 await Helpers.GetResourceContentVersionsAsync(contentId, dbContext, ct);
 
             if (mostRecentContentVersion is null)
@@ -46,27 +44,13 @@ public class Endpoint(
                 ThrowError(Helpers.DraftAlreadyExistsResponse);
             }
 
-            // If there is currently a published version, then unpublish so this new one can become published
-            if (currentlyPublishedVersion is not null && currentlyPublishedVersion.Id != mostRecentContentVersion.Id)
-            {
-                currentlyPublishedVersion.IsPublished = false;
-            }
-
-            mostRecentContentVersion.IsDraft = false;
-            mostRecentContentVersion.IsPublished = true;
-            Helpers.SanitizeTiptapContent(mostRecentContentVersion);
-
             var user = await userService.GetUserFromJwtAsync(ct);
-            if (mostRecentContentVersion.AssignedUserId is not null)
-            {
-                await historyService.AddSnapshotHistoryAsync(
-                    mostRecentContentVersion,
-                    mostRecentContentVersion.AssignedUserId,
-                    mostRecentContentVersion.ResourceContent.Status,
-                    ct);
-                mostRecentContentVersion.AssignedUserId = null;
-                await historyService.AddAssignedUserHistoryAsync(mostRecentContentVersion, null, user.Id, ct);
-            }
+            await PublishHelper.PublishVersionAsync(
+                dbContext,
+                historyService,
+                mostRecentContentVersion,
+                user.Id,
+                ct);
 
             if (request.CreateDraft)
             {
@@ -83,32 +67,9 @@ public class Endpoint(
                     historyService,
                     ct);
             }
-            else
-            {
-                var resourceContent = await dbContext.ResourceContents
-                        .AsTracking()
-                        .FirstOrDefaultAsync(x => x.Id == contentId, ct) ??
-                    throw new ArgumentNullException();
-                resourceContent.Status = ResourceContentStatus.Complete;
-
-                await historyService.AddStatusHistoryAsync(mostRecentContentVersion, ResourceContentStatus.Complete, user.Id, ct);
-            }
-
-            // similarityScoreMessages.Add(
-            //     new ScoreResourceContentVersionSimilarityMessage(
-            //         ResourceContentVersionSimilarityComparisonType.MachineTranslationToResourceContentVersion,
-            //         mostRecentContentVersion.Id)
-            // );
         }
 
         await dbContext.SaveChangesAsync(ct);
-
-        // foreach (var similarityScoreMessage in similarityScoreMessages)
-        // {
-        //     await resourceContentVersionSimilarityMessagePublisher
-        //         .PublishScoreResourceContentVersionSimilarityMessageAsync(similarityScoreMessage, CancellationToken.None);
-        // }
-
         await SendNoContentAsync(ct);
     }
 }

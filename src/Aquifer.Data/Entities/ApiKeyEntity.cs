@@ -45,6 +45,11 @@ public enum ApiKeyScope
     PublicApi = 3,
     Admin = 4,
     WellApi = 5,
+
+    /// <summary>
+    /// Service-to-service translation exchange with Relay (GAI-11824).
+    /// </summary>
+    TranslationExchange = 6,
 }
 
 public class ApiKeyEntityConfiguration : IEntityTypeConfiguration<ApiKeyEntity>

@@ -127,6 +127,15 @@ public static class Helpers
     }
 
     /// <summary>
+    /// Human publish with <c>CreateDraft = true</c> must not write Complete status/history
+    /// (master behavior). Relay translation-exchange always marks complete.
+    /// </summary>
+    public static bool ShouldMarkContentComplete(bool createDraftAfterPublish)
+    {
+        return !createDraftAfterPublish;
+    }
+
+    /// <summary>
     /// Shared publish core for human Publish and Relay translation-exchange (GAI-11824).
     /// Does not mutate <see cref="ResourceContentEntity.ContentUpdated"/>.
     /// </summary>

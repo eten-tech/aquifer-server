@@ -1,6 +1,8 @@
+using System.Text.Json;
 using Aquifer.Common.Tiptap;
 using Aquifer.Common.Utilities;
 using Aquifer.Data.Entities;
+using JavaScriptEngineSwitcher.Core;
 
 namespace Aquifer.API.Endpoints.Resources.Content.TranslationExchange;
 
@@ -36,7 +38,7 @@ public static class TranslationExchangeHelpers
             var incomingHtml = TiptapConverter.ConvertJsonToHtmlItems(incoming);
             return existingHtml.SequenceEqual(incomingHtml);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is JsonException or JsException)
         {
             return false;
         }

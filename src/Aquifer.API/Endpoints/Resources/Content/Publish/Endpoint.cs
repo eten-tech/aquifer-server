@@ -49,7 +49,7 @@ public class Endpoint(
                 historyService,
                 mostRecentContentVersion,
                 user.Id,
-                markComplete: !request.CreateDraft,
+                markComplete: Helpers.ShouldMarkContentComplete(request.CreateDraft),
                 ct);
 
             if (request.CreateDraft)

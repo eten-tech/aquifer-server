@@ -67,14 +67,15 @@ public sealed class App : AppFixture<Program>
             builder.UseEnvironment(Environments.Development);
         }
 
-        // Service user for Relay writes; override via TranslationExchange__ServiceUserId when needed.
+        // Placeholder so TranslationExchange binds; SetupAsync replaces with a real Users.Id.
+        // Override via TranslationExchange__ServiceUserId when needed.
         builder.ConfigureAppConfiguration((_, config) =>
         {
             config.AddInMemoryCollection(
                 new Dictionary<string, string?>
                 {
                     ["TranslationExchange:ServiceUserId"] =
-                        Environment.GetEnvironmentVariable("TranslationExchange__ServiceUserId") ?? "1",
+                        Environment.GetEnvironmentVariable("TranslationExchange__ServiceUserId") ?? "0",
                 });
         });
     }
@@ -153,6 +154,11 @@ public sealed class App : AppFixture<Program>
                 testUserBearerTokenByRoleMap[UserRole.CommunityReviewer],
                 true);
 
+            await ConfigureTranslationExchangeServiceUserIdAsync(
+                apiSetupScope.ServiceProvider,
+                integrationTestAquiferDbContext,
+                CancellationToken.None);
+
             var translationExchangeApiKey = await integrationTestAquiferDbContext.ApiKeys
                 .AsNoTracking()
                 .Where(k => k.Scope == ApiKeyScope.TranslationExchange ||
@@ -186,6 +192,43 @@ public sealed class App : AppFixture<Program>
         TranslationExchangeClient?.Dispose();
 
         return ValueTask.CompletedTask;
+    }
+
+    /// <summary>
+    /// QA DBs do not guarantee Users.Id = 1. Resolve a real id (env override, publisher
+    /// integration user, or any Users row) and assign it on the API options instance.
+    /// </summary>
+    private static async Task ConfigureTranslationExchangeServiceUserIdAsync(
+        IServiceProvider apiServices,
+        AquiferDbContext dbContext,
+        CancellationToken ct)
+    {
+        var options = apiServices.GetRequiredService<IOptions<API.Configuration.ConfigurationOptions>>().Value;
+        if (options.TranslationExchange is null)
+        {
+            throw new InvalidOperationException("TranslationExchange options must be configured for integration tests.");
+        }
+
+        if (options.TranslationExchange.ServiceUserId > 0 &&
+            await dbContext.Users.AsNoTracking().AnyAsync(u => u.Id == options.TranslationExchange.ServiceUserId, ct))
+        {
+            return;
+        }
+
+        var publisherEmail = GetTestUserEmail(UserRole.Publisher);
+        var serviceUserId = await dbContext.Users
+                .AsNoTracking()
+                .Where(u => u.Email == publisherEmail)
+                .Select(u => (int?)u.Id)
+                .FirstOrDefaultAsync(ct)
+            ?? await dbContext.Users
+                .AsNoTracking()
+                .OrderBy(u => u.Id)
+                .Select(u => (int?)u.Id)
+                .FirstOrDefaultAsync(ct)
+            ?? throw new InvalidOperationException("No Users row available to use as TranslationExchange:ServiceUserId.");
+
+        options.TranslationExchange.ServiceUserId = serviceUserId;
     }
 
     private HttpClient CreateClient(string? apiKey = null, string? bearerToken = null, bool shouldBypassCaching = false)

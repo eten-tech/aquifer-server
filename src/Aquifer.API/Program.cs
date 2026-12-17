@@ -61,6 +61,7 @@ builder.Services
     .AddScoped<ICachingLanguageService, CachingLanguageService>()
     .AddScoped<ICachingVersificationService, CachingVersificationService>()
     .AddScoped<ICachingApiKeyService, CachingApiKeyService>()
+    .AddScoped<ITranslationExchangeServiceUserValidator, TranslationExchangeServiceUserValidator>()
     .AddSingleton<IAzureKeyVaultClient, AzureKeyVaultClient>()
     .AddQueueMessagePublisherServices()
     .AddAzureClient(builder.Environment.IsDevelopment())
@@ -79,6 +80,20 @@ builder.Services.Configure<ApiKeyAuthorizationMiddlewareOptions>(o =>
 {
     o.Scope = ApiKeyScope.InternalApi;
     o.ExemptRoutes = ["/marketing"];
+    o.RouteScopeOverrides =
+    [
+        new RouteScopeOverride
+        {
+            Matches = path =>
+            {
+                var value = path.Value;
+                return value is not null &&
+                    value.StartsWith("/resources/content/", StringComparison.OrdinalIgnoreCase) &&
+                    value.EndsWith("/translation-exchange", StringComparison.OrdinalIgnoreCase);
+            },
+            Scope = ApiKeyScope.TranslationExchange,
+        },
+    ];
 });
 
 var app = builder.Build();

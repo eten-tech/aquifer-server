@@ -1,5 +1,4 @@
 using Aquifer.API.Common;
-using Aquifer.API.Endpoints.Resources.Content.TranslationExchange;
 using Aquifer.API.Services;
 using Aquifer.Common.Messages.Publishers;
 using Aquifer.Data;
@@ -45,11 +44,12 @@ public class Endpoint(
             }
 
             var user = await userService.GetUserFromJwtAsync(ct);
-            await PublishHelper.PublishVersionAsync(
+            await Helpers.PublishVersionAsync(
                 dbContext,
                 historyService,
                 mostRecentContentVersion,
                 user.Id,
+                markComplete: !request.CreateDraft,
                 ct);
 
             if (request.CreateDraft)

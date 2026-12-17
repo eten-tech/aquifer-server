@@ -1,7 +1,6 @@
 # Translation exchange (Relay adapter)
 
-Status: design proposed for review (GAI-11824). Implementation follows
-approval of this doc by Aquifer reviewers.
+Status: implemented with this doc (GAI-11824). Design and code land together.
 
 ## Problem
 
@@ -24,12 +23,19 @@ One resource type (Tyndale Bible Dictionary article for the pilot fixture)
 round-trips with no loss of text, formatting, Bible references or resource
 links.
 
+## Storage decision
+
+Aquifer content stays in the Aquifer SQL database
+(`ResourceContents` / `ResourceContentVersions`). Relay reads published
+versions and writes draft or published translations back through these
+endpoints; content does not move into Relay for storage.
+
 ## Non-goals
 
 - Partner source-format ingest (JSON articles, lexicons, SFM/USX, XML,
   Word) — stays in `content-loader`.
 - Replacing the content-manager publish UI for humans.
-- Auth0 machine-to-machine clients (reviewers may prefer that later; this
+- Auth0 machine-to-machine clients (may be preferred later; this
   design uses an API-key scope to match Admin cache-clear).
 - Schema migrations. The new scope is an enum value; keys are created
   through the existing Admin create-key endpoint.
@@ -62,10 +68,11 @@ GET /resources/content/{contentId}/translation-exchange
 ```
 
 - Requires an API key whose scope includes `TranslationExchange` (or
-  `All` / `Admin`).
+  `All` / `Admin`). Plain `InternalApi` keys are rejected.
 - `AllowAnonymous` for JWT; the key is the only gate (same pattern as
   Admin cache-clear).
-- Returns 404 if the content has no published version.
+- Returns 404 if the content has no published version or is not `Text`
+  media.
 - Response body is the load-format object above for the published version.
 
 ### Write
@@ -89,53 +96,67 @@ Body:
 Behavior:
 
 1. Resolve the source `ResourceContent` by `baseContentId` (typically
-   English).
+   English, `MediaType = Text`).
 2. Find or create the translation `ResourceContent` for that `ResourceId`
-   + language.
-3. Create a new draft version (or update the current draft) with the
-   supplied Tiptap and display name. **Do not** queue
+   + language + `MediaType = Text`.
+3. If a human-owned draft already exists (assigned editor/reviewer, or
+   status history from a non-service user), return **409 Conflict** and
+   do not overwrite or unassign.
+4. Create a new draft version (or update the current service-owned draft)
+   with the supplied Tiptap and display name. **Do not** queue
    `TranslationMessagePublisher`.
-4. If `as` is `published`, run the shared publish helper (unpublish any
+5. If `as` is `published`, run the shared publish helper (unpublish any
    prior published version, mark this one published, set status
-   Complete, write history under the configured service user).
-5. If `as` is `draft`, leave it as a draft for a human publisher.
-6. Identical content on a repeat call is a no-op (204, no new version).
+   Complete, write history under the configured service user) and set
+   `ContentUpdated`.
+6. If `as` is `draft`, leave it as a draft for a human publisher.
+7. Identical content on a repeat call returns **200 OK** with
+   `{ contentId, versionId, as, unchanged: true }` and creates no new
+   version. That includes:
+   - `as: draft` matching the current draft
+   - `as: draft` matching the published version when no draft is open
+   - `as: published` matching the published version when no draft is open
 
 `as` is required. There is no default.
 
 ### Shared publish helper
 
 Extract the publish core from
-`Endpoints/Resources/Content/Publish/Endpoint.cs` into a helper both the
-human publish endpoint and this write path call, so the two paths cannot
-drift the way Publish and `TranslationMessageSubscriber` already have.
+`Endpoints/Resources/Content/Publish/Endpoint.cs` into
+`Endpoints/Resources/Content/Helpers.PublishVersionAsync` so both the
+human publish endpoint and this write path call the same code. Human
+publish preserves prior behavior: `Status = Complete` and the Complete
+history row are written only when `CreateDraft` is false;
+`ContentUpdated` is not mutated by the shared helper.
 
 ### Auth
 
 1. Add `ApiKeyScope.TranslationExchange = 6`.
-2. Extend `CachingApiKeyService.HasScope` so a key with
-   `TranslationExchange`, `All`, or `Admin` satisfies a request that asks
-   for `TranslationExchange`. Middleware for Aquifer.API still requires
-   `InternalApi` (or Admin/All) at the gate — so a TranslationExchange key
-   must also hold `InternalApi` **or** the middleware Scope for these
-   routes is relaxed via an in-handler check after `AllowAnonymous`,
-   matching Admin cache-clear (preferred: in-handler
-   `HasScope(TranslationExchange)` after middleware admits InternalApi
-   keys that also carry the new scope via a combined flag, or create keys
-   with `All` for Relay in dev).
-3. Config: `TranslationExchange:ServiceUserId` — the Users row recorded on
-   history. Required; missing config fails the request with 500 and a
-   clear message.
-4. No JWT user is resolved.
+2. `Aquifer.API` configures a `RouteScopeOverride` on
+   `ApiKeyAuthorizationMiddleware` for paths under
+   `/resources/content/` that end with `/translation-exchange`, requiring
+   `ApiKeyScope.TranslationExchange`. Shared middleware stays free of
+   product-specific path hardcoding; Public.API and Well.API leave
+   overrides empty.
+3. Endpoints call `HasScope(ApiKeyScope.TranslationExchange)` after
+   middleware admits the key (`TranslationExchange`, `All`, or `Admin`).
+   `InternalApi`-only keys receive 401.
+4. Config: `TranslationExchange:ServiceUserId` — the Users row recorded on
+   history. Required and validated once on first use (must exist in
+   `Users`); missing/invalid config fails with 500 and a clear message.
+5. No JWT user is resolved.
 
 ### Tests
 
-- Unit: scope check; load-format mapping; idempotent write when content
-  matches.
+- Unit (`Aquifer.Common.UnitTests` / `Aquifer.API.UnitTests`): scope check;
+  load-format mapping; PUT validator; idempotent write decision matrix;
+  human-owned draft conflict; middleware route-scope overrides; Tiptap
+  publish-sanitize fixture round-trip (bibleReference / resourceReference).
 - Integration (`Aquifer.API.IntegrationTests`): read published content;
-  write draft; write published; repeat write is no-op; missing key → 401;
-  wrong scope → 401. Runs only when
-  `tests/.../appsettings.Development.json` is present.
+  write draft; write published; repeat write is unchanged; missing key →
+  401; InternalApi-only key → 401; invalid Tiptap → 400. Happy-path
+  write/read tests run when a TranslationExchange/All/Admin key exists
+  in the database.
 
 ## Deliberate omissions
 
@@ -146,7 +167,7 @@ drift the way Publish and `TranslationMessageSubscriber` already have.
 
 ## Open for reviewers
 
-- Prefer Auth0 M2M over API-key scope?
+- Prefer Auth0 M2M over API-key scope later?
 - Service user: create a dedicated `relay-translation-exchange` Users row,
   or reuse an existing system user?
 - Should write accept `externalId` + `parentResourceCode` instead of

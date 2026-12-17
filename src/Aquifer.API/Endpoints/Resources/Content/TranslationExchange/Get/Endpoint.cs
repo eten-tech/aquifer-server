@@ -18,8 +18,7 @@ public class Endpoint(AquiferDbContext dbContext, ICachingApiKeyService apiKeySe
     public override async Task HandleAsync(Request request, CancellationToken ct)
     {
         var apiKey = apiKeyService.CurrentApiKey;
-        if (!apiKey.HasScope(ApiKeyScope.TranslationExchange) &&
-            !apiKey.HasScope(ApiKeyScope.InternalApi))
+        if (!apiKey.HasScope(ApiKeyScope.TranslationExchange))
         {
             await SendUnauthorizedAsync(ct);
             return;
@@ -61,32 +60,19 @@ public class Endpoint(AquiferDbContext dbContext, ICachingApiKeyService apiKeySe
         }
 
         await SendOkAsync(
-            new Response
-            {
-                ParentResourceCode = content.ParentResourceCode,
-                ExternalId = content.ExternalId ?? content.Id.ToString(),
-                LanguageCode = content.LanguageCode,
-                DisplayName = content.Published.DisplayName,
-                EnglishLabel = content.EnglishLabel,
-                TiptapJsonArrayString = content.Published.Content,
-                WordCount = content.Published.WordCount,
-                MediaMetadataJson = null,
-                MediaSize = null,
-                ExternalVersion = null,
-                Version = content.Published.Version,
-                Passages = content.Passages
-                    .Select(p => new PassageDto { StartVerseId = p.StartVerseId, EndVerseId = p.EndVerseId })
-                    .ToList(),
-                Verses = content.Verses.Select(v => new VerseDto { VerseId = v }).ToList(),
-                AssociatedResources = content.Associated
-                    .Select(a => new AssociatedResourceDto
-                    {
-                        ExternalId = a.ExternalId ?? string.Empty,
-                        ParentResourceCode = a.ParentCode,
-                    })
-                    .ToList(),
-                ContentId = content.Id,
-            },
+            LoadFormatMapper.Map(
+                content.Id,
+                content.ParentResourceCode,
+                content.ExternalId,
+                content.LanguageCode,
+                content.Published.DisplayName,
+                content.EnglishLabel,
+                content.Published.Content,
+                content.Published.WordCount,
+                content.Published.Version,
+                content.Passages.Select(p => (p.StartVerseId, p.EndVerseId)),
+                content.Verses,
+                content.Associated.Select(a => (a.ParentCode, a.ExternalId))),
             ct);
     }
 }

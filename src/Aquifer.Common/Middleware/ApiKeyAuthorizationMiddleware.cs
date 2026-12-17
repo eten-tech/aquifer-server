@@ -28,18 +28,12 @@ public class ApiKeyAuthorizationMiddleware(RequestDelegate _next, IOptions<ApiKe
             return;
         }
 
-        var scopedApiKey = await cachingApiKeyService.GetApiKeyAsync(apiKeyToValidate, _options.Value.Scope, context.RequestAborted);
+        var requiredScope = _options.Value.RouteScopeOverrides
+                .FirstOrDefault(o => o.Matches(context.Request.Path))
+                ?.Scope ??
+            _options.Value.Scope;
 
-        // Translation-exchange routes also admit a dedicated TranslationExchange
-        // key (GAI-11824) without opening the rest of the Internal API to it.
-        if (scopedApiKey is null &&
-            context.Request.Path.Value?.Contains("/translation-exchange", StringComparison.OrdinalIgnoreCase) == true)
-        {
-            scopedApiKey = await cachingApiKeyService.GetApiKeyAsync(
-                apiKeyToValidate,
-                ApiKeyScope.TranslationExchange,
-                context.RequestAborted);
-        }
+        var scopedApiKey = await cachingApiKeyService.GetApiKeyAsync(apiKeyToValidate, requiredScope, context.RequestAborted);
 
         if (scopedApiKey is null)
         {
@@ -69,4 +63,16 @@ public class ApiKeyAuthorizationMiddlewareOptions
     /// </code>
     /// </example>
     public IReadOnlyList<string> ExemptRoutes { get; set; } = [];
+
+    /// <summary>
+    /// Per-route scope overrides. When a request path matches, the override's
+    /// <see cref="RouteScopeOverride.Scope"/> is required instead of <see cref="Scope"/>.
+    /// </summary>
+    public IReadOnlyList<RouteScopeOverride> RouteScopeOverrides { get; set; } = [];
+}
+
+public sealed class RouteScopeOverride
+{
+    public required Func<PathString, bool> Matches { get; init; }
+    public required ApiKeyScope Scope { get; init; }
 }

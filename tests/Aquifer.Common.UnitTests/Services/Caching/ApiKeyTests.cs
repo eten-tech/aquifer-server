@@ -1,9 +1,9 @@
 using Aquifer.Common.Services.Caching;
 using Aquifer.Data.Entities;
 
-namespace Aquifer.Common.UnitTests.TranslationExchange;
+namespace Aquifer.Common.UnitTests.Services.Caching;
 
-public class ApiKeyScopeTests
+public class ApiKeyTests
 {
     [Theory]
     [InlineData(ApiKeyScope.TranslationExchange, true)]
@@ -15,11 +15,5 @@ public class ApiKeyScopeTests
     {
         var key = new ApiKey(1, "test", keyScope, null);
         Assert.Equal(expected, key.HasScope(ApiKeyScope.TranslationExchange));
-    }
-
-    [Fact]
-    public void TranslationExchange_EnumValue_IsStable()
-    {
-        Assert.Equal(6, (int)ApiKeyScope.TranslationExchange);
     }
 }

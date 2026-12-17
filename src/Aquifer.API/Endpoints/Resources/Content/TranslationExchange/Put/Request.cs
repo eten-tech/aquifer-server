@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Aquifer.API.Endpoints.Resources.Content.TranslationExchange.Put;
 
 public class Request
@@ -11,5 +13,17 @@ public class Request
     /// <summary>
     /// Required: <c>draft</c> or <c>published</c>.
     /// </summary>
-    public required string As { get; set; }
+    public TranslationExchangeWriteMode As { get; set; }
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum TranslationExchangeWriteMode
+{
+    None = 0,
+
+    [JsonStringEnumMemberName("draft")]
+    Draft = 1,
+
+    [JsonStringEnumMemberName("published")]
+    Published = 2,
 }

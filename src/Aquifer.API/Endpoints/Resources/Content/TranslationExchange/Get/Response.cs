@@ -12,12 +12,13 @@ public class Response
     public required string EnglishLabel { get; set; }
     public required string TiptapJsonArrayString { get; set; }
     public int? WordCount { get; set; }
-    public string? MediaMetadataJson { get; set; }
-    public int? MediaSize { get; set; }
-    public string? ExternalVersion { get; set; }
+
+    /// <summary>
     /// Published ResourceContentVersion.Version — Relay uses this as the
     /// source revision for continuous sync (GAI-11799).
+    /// </summary>
     public int? Version { get; set; }
+
     public required List<PassageDto> Passages { get; set; }
     public required List<VerseDto> Verses { get; set; }
     public required List<AssociatedResourceDto> AssociatedResources { get; set; }

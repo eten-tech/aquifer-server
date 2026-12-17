@@ -1,5 +1,6 @@
 using System.Text;
 using Aquifer.API.Configuration;
+using Aquifer.API.Services;
 using Aquifer.Common.Services.Caching;
 using Aquifer.Common.Tiptap;
 using Aquifer.Common.Utilities;
@@ -16,7 +17,8 @@ public class Endpoint(
     AquiferDbContext dbContext,
     ICachingApiKeyService apiKeyService,
     IResourceHistoryService historyService,
-    IOptions<ConfigurationOptions> configurationOptions) : Endpoint<Request, Response>
+    IOptions<ConfigurationOptions> configurationOptions,
+    ITranslationExchangeServiceUserValidator serviceUserValidator) : Endpoint<Request, Response>
 {
     public override void Configure()
     {
@@ -27,25 +29,15 @@ public class Endpoint(
     public override async Task HandleAsync(Request request, CancellationToken ct)
     {
         var apiKey = apiKeyService.CurrentApiKey;
-        if (!apiKey.HasScope(ApiKeyScope.TranslationExchange) &&
-            !apiKey.HasScope(ApiKeyScope.InternalApi))
+        if (!apiKey.HasScope(ApiKeyScope.TranslationExchange))
         {
             await SendUnauthorizedAsync(ct);
             return;
         }
 
-        var asMode = request.As.Trim().ToLowerInvariant();
-        if (asMode is not ("draft" or "published"))
-        {
-            AddError(nameof(request.As), "as must be \"draft\" or \"published\"");
-            await SendErrorsAsync(cancellation: ct);
-            return;
-        }
+        await serviceUserValidator.EnsureConfiguredAsync(ct);
 
-        var serviceUserId = configurationOptions.Value.TranslationExchange?.ServiceUserId
-            ?? throw new InvalidOperationException(
-                "TranslationExchange:ServiceUserId is not configured.");
-
+        var serviceUserId = configurationOptions.Value.TranslationExchange!.ServiceUserId;
         var languageCode = request.LanguageCode.Trim().ToLowerInvariant();
         var language = await dbContext.Languages
             .AsNoTracking()
@@ -71,18 +63,151 @@ public class Endpoint(
             return;
         }
 
-        var contentJson = NormalizeTiptapJson(request.TiptapJsonArrayString);
+        var contentJson = TranslationExchangeHelpers.NormalizeTiptapJson(request.TiptapJsonArrayString);
         var contentSize = Encoding.UTF8.GetByteCount(contentJson);
         var wordCount = request.WordCount ??
             TiptapConverter.ConvertJsonToHtmlItems(contentJson).Sum(HtmlUtilities.GetWordCount);
 
-        var translation = await dbContext.ResourceContents
+        var translation = await ResolveTranslationAsync(baseContent, language.Id, ct);
+        var draft = translation?.Versions.SingleOrDefault(v => v.IsDraft);
+        var published = translation?.Versions.SingleOrDefault(v => v.IsPublished);
+
+        if (draft is not null && TranslationExchangeHelpers.IsHumanOwnedDraft(draft, serviceUserId))
+        {
+            await SendAsync(
+                new Response
+                {
+                    ContentId = translation!.Id,
+                    VersionId = draft.Id,
+                    As = request.As,
+                    Unchanged = false,
+                },
+                StatusCodes.Status409Conflict,
+                ct);
+            return;
+        }
+
+        if (TryGetUnchangedResponse(request, translation, draft, published, contentJson, out var unchangedResponse))
+        {
+            await SendOkAsync(unchangedResponse!, ct);
+            return;
+        }
+
+        draft = await UpsertDraftAsync(
+            translation,
+            draft,
+            published,
+            baseContent,
+            language.Id,
+            request.DisplayName,
+            contentJson,
+            contentSize,
+            wordCount,
+            serviceUserId,
+            ct);
+
+        translation ??= draft.ResourceContent;
+
+        if (request.As == TranslationExchangeWriteMode.Published)
+        {
+            await dbContext.SaveChangesAsync(ct);
+            await Helpers.PublishVersionAsync(
+                dbContext,
+                historyService,
+                draft,
+                serviceUserId,
+                markComplete: true,
+                ct);
+            translation.ContentUpdated = DateTime.UtcNow;
+        }
+
+        await dbContext.SaveChangesAsync(ct);
+        await SendOkAsync(
+            new Response
+            {
+                ContentId = translation.Id,
+                VersionId = draft.Id,
+                As = request.As,
+                Unchanged = false,
+            },
+            ct);
+    }
+
+    private async Task<ResourceContentEntity?> ResolveTranslationAsync(
+        ResourceContentEntity baseContent,
+        int languageId,
+        CancellationToken ct)
+    {
+        return await dbContext.ResourceContents
             .AsTracking()
             .Include(x => x.Versions)
+            .ThenInclude(v => v.ResourceContentVersionStatusHistories)
             .SingleOrDefaultAsync(
-                x => x.ResourceId == baseContent.ResourceId && x.LanguageId == language.Id,
+                x => x.ResourceId == baseContent.ResourceId &&
+                    x.LanguageId == languageId &&
+                    x.MediaType == ResourceContentMediaType.Text,
                 ct);
+    }
 
+    private static bool TryGetUnchangedResponse(
+        Request request,
+        ResourceContentEntity? translation,
+        ResourceContentVersionEntity? draft,
+        ResourceContentVersionEntity? published,
+        string contentJson,
+        out Response? response)
+    {
+        response = null;
+        if (translation is null)
+        {
+            return false;
+        }
+
+        if (request.As == TranslationExchangeWriteMode.Draft &&
+            draft is not null &&
+            TranslationExchangeHelpers.MatchesVersion(draft, request.DisplayName, contentJson))
+        {
+            response = new Response
+            {
+                ContentId = translation.Id,
+                VersionId = draft.Id,
+                As = request.As,
+                Unchanged = true,
+            };
+            return true;
+        }
+
+        if (draft is null &&
+            published is not null &&
+            TranslationExchangeHelpers.MatchesVersion(published, request.DisplayName, contentJson) &&
+            request.As is TranslationExchangeWriteMode.Draft or TranslationExchangeWriteMode.Published)
+        {
+            response = new Response
+            {
+                ContentId = translation.Id,
+                VersionId = published.Id,
+                As = request.As,
+                Unchanged = true,
+            };
+            return true;
+        }
+
+        return false;
+    }
+
+    private async Task<ResourceContentVersionEntity> UpsertDraftAsync(
+        ResourceContentEntity? translation,
+        ResourceContentVersionEntity? draft,
+        ResourceContentVersionEntity? published,
+        ResourceContentEntity baseContent,
+        int languageId,
+        string displayName,
+        string contentJson,
+        int contentSize,
+        int wordCount,
+        int serviceUserId,
+        CancellationToken ct)
+    {
         if (translation is null)
         {
             var version = new ResourceContentVersionEntity
@@ -90,7 +215,7 @@ public class Endpoint(
                 IsPublished = false,
                 IsDraft = true,
                 ReviewLevel = ResourceContentVersionReviewLevel.Professional,
-                DisplayName = request.DisplayName,
+                DisplayName = displayName,
                 Content = contentJson,
                 ContentSize = contentSize,
                 WordCount = wordCount,
@@ -100,7 +225,7 @@ public class Endpoint(
             translation = new ResourceContentEntity
             {
                 SourceLanguageId = baseContent.LanguageId,
-                LanguageId = language.Id,
+                LanguageId = languageId,
                 ResourceId = baseContent.ResourceId,
                 MediaType = ResourceContentMediaType.Text,
                 Status = ResourceContentStatus.TranslationEditorReview,
@@ -108,74 +233,14 @@ public class Endpoint(
                 ContentUpdated = DateTime.UtcNow,
                 Versions = [version],
             };
+            version.ResourceContent = translation;
             await dbContext.ResourceContents.AddAsync(translation, ct);
             await historyService.AddStatusHistoryAsync(
                 version,
                 translation.Status,
                 serviceUserId,
                 ct);
-
-            if (asMode == "published")
-            {
-                await dbContext.SaveChangesAsync(ct);
-                await PublishHelper.PublishVersionAsync(
-                    dbContext,
-                    historyService,
-                    version,
-                    serviceUserId,
-                    ct);
-            }
-
-            await dbContext.SaveChangesAsync(ct);
-            await SendOkAsync(
-                new Response
-                {
-                    ContentId = translation.Id,
-                    VersionId = version.Id,
-                    As = asMode,
-                    Unchanged = false,
-                },
-                ct);
-            return;
-        }
-
-        var draft = translation.Versions.SingleOrDefault(v => v.IsDraft);
-        var published = translation.Versions.SingleOrDefault(v => v.IsPublished);
-
-        // Idempotent: same content as current draft or published → no-op.
-        if (draft is not null &&
-            draft.DisplayName == request.DisplayName &&
-            ContentEquals(draft.Content, contentJson) &&
-            asMode == "draft")
-        {
-            await SendOkAsync(
-                new Response
-                {
-                    ContentId = translation.Id,
-                    VersionId = draft.Id,
-                    As = asMode,
-                    Unchanged = true,
-                },
-                ct);
-            return;
-        }
-
-        if (published is not null &&
-            draft is null &&
-            published.DisplayName == request.DisplayName &&
-            ContentEquals(published.Content, contentJson) &&
-            asMode == "published")
-        {
-            await SendOkAsync(
-                new Response
-                {
-                    ContentId = translation.Id,
-                    VersionId = published.Id,
-                    As = asMode,
-                    Unchanged = true,
-                },
-                ct);
-            return;
+            return version;
         }
 
         if (draft is null)
@@ -186,13 +251,14 @@ public class Endpoint(
                 IsPublished = false,
                 IsDraft = true,
                 ReviewLevel = ResourceContentVersionReviewLevel.Professional,
-                DisplayName = request.DisplayName,
+                DisplayName = displayName,
                 Content = contentJson,
                 ContentSize = contentSize,
                 WordCount = wordCount,
                 SourceWordCount = published?.WordCount ?? wordCount,
                 Version = nextVersion,
                 ResourceContentId = translation.Id,
+                ResourceContent = translation,
             };
             await dbContext.ResourceContentVersions.AddAsync(draft, ct);
             translation.Status = ResourceContentStatus.TranslationEditorReview;
@@ -202,62 +268,14 @@ public class Endpoint(
                 translation.Status,
                 serviceUserId,
                 ct);
-        }
-        else
-        {
-            draft.DisplayName = request.DisplayName;
-            draft.Content = contentJson;
-            draft.ContentSize = contentSize;
-            draft.WordCount = wordCount;
-            translation.ContentUpdated = DateTime.UtcNow;
+            return draft;
         }
 
-        if (asMode == "published")
-        {
-            await dbContext.SaveChangesAsync(ct);
-            await PublishHelper.PublishVersionAsync(
-                dbContext,
-                historyService,
-                draft,
-                serviceUserId,
-                ct);
-        }
-
-        await dbContext.SaveChangesAsync(ct);
-        await SendOkAsync(
-            new Response
-            {
-                ContentId = translation.Id,
-                VersionId = draft.Id,
-                As = asMode,
-                Unchanged = false,
-            },
-            ct);
-    }
-
-    private static string NormalizeTiptapJson(string raw)
-    {
-        // Accept already-serialized tip-tap arrays; re-serialize for stable compare.
-        var parsed = JsonUtilities.DefaultDeserialize<object>(raw);
-        return JsonUtilities.DefaultSerialize(parsed);
-    }
-
-    private static bool ContentEquals(string existing, string incoming)
-    {
-        if (existing == incoming)
-        {
-            return true;
-        }
-
-        try
-        {
-            var existingHtml = TiptapConverter.ConvertJsonToHtmlItems(existing);
-            var incomingHtml = TiptapConverter.ConvertJsonToHtmlItems(incoming);
-            return existingHtml.SequenceEqual(incomingHtml);
-        }
-        catch
-        {
-            return false;
-        }
+        draft.DisplayName = displayName;
+        draft.Content = contentJson;
+        draft.ContentSize = contentSize;
+        draft.WordCount = wordCount;
+        translation.ContentUpdated = DateTime.UtcNow;
+        return draft;
     }
 }

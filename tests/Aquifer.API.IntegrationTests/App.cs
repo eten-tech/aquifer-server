@@ -44,6 +44,12 @@ public sealed class App : AppFixture<Program>
     public HttpClient CommunityReviewerClient { get; private set; } = null!;
 
     /// <summary>
+    /// Client authenticated with a TranslationExchange / All / Admin API key when one exists in the DB.
+    /// Null when no such key is available (happy-path translation-exchange tests should skip).
+    /// </summary>
+    public HttpClient? TranslationExchangeClient { get; private set; }
+
+    /// <summary>
     /// Only use this <see cref="IHost" />> for integration test specific configuration outside the internal API's config.
     /// </summary>
     private IHost Host { get; set; } = null!;
@@ -60,6 +66,17 @@ public sealed class App : AppFixture<Program>
         {
             builder.UseEnvironment(Environments.Development);
         }
+
+        // Service user for Relay writes; override via TranslationExchange__ServiceUserId when needed.
+        builder.ConfigureAppConfiguration((_, config) =>
+        {
+            config.AddInMemoryCollection(
+                new Dictionary<string, string?>
+                {
+                    ["TranslationExchange:ServiceUserId"] =
+                        Environment.GetEnvironmentVariable("TranslationExchange__ServiceUserId") ?? "1",
+                });
+        });
     }
 
     /// <summary>
@@ -135,6 +152,19 @@ public sealed class App : AppFixture<Program>
                 integrationTestConfiguration.InternalApiKey,
                 testUserBearerTokenByRoleMap[UserRole.CommunityReviewer],
                 true);
+
+            var translationExchangeApiKey = await integrationTestAquiferDbContext.ApiKeys
+                .AsNoTracking()
+                .Where(k => k.Scope == ApiKeyScope.TranslationExchange ||
+                    k.Scope == ApiKeyScope.All ||
+                    k.Scope == ApiKeyScope.Admin)
+                .Select(k => k.ApiKey)
+                .FirstOrDefaultAsync(CancellationToken.None);
+
+            if (translationExchangeApiKey is not null)
+            {
+                TranslationExchangeClient = CreateClient(translationExchangeApiKey, shouldBypassCaching: true);
+            }
         }
         catch (Exception e)
         {
@@ -153,6 +183,7 @@ public sealed class App : AppFixture<Program>
         EditorClient.Dispose();
         ReviewerClient.Dispose();
         CommunityReviewerClient.Dispose();
+        TranslationExchangeClient?.Dispose();
 
         return ValueTask.CompletedTask;
     }

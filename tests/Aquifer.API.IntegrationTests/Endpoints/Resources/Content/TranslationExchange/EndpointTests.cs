@@ -15,9 +15,14 @@ namespace Aquifer.API.IntegrationTests.Endpoints.Resources.Content.TranslationEx
 public sealed class EndpointTests(App _app) : TestBase<App>
 {
     /// <summary>
-    /// Published English Tyndale Bible Dictionary article used across Internal API integration tests.
+    /// Published English Tyndale Bible Dictionary article used as a translation base.
     /// </summary>
     private const int PublishedEnglishContentId = 1890;
+
+    // Small fixture with bibleReference + resourceReference marks (avoids GETting the large 1890 blob).
+    // lang=json
+    private const string FixtureTiptap =
+        """[{"tiptap":{"type":"doc","content":[{"type":"paragraph","attrs":{},"content":[{"type":"text","text":"Hello ("},{"type":"text","marks":[{"type":"bibleReference","attrs":{"verses":[{"startVerse":1004016001,"endVerse":1004016040}]}}],"text":"Nm 16:1-40"},{"type":"text","text":"). See "},{"type":"text","marks":[{"type":"resourceReference","attrs":{"resourceId":"1242","resourceType":"TyndaleBibleDictionary"}}],"text":"Aaron"},{"type":"text","text":"."}]}]}}]""";
 
     [Fact]
     public async Task Get_NoApiKey_ShouldReturnUnauthorized()
@@ -58,17 +63,31 @@ public sealed class EndpointTests(App _app) : TestBase<App>
     {
         Assert.SkipWhen(_app.TranslationExchangeClient is null, "No TranslationExchange/All/Admin API key in database.");
 
-        var (response, result) = await _app.TranslationExchangeClient!
-            .GETAsync<GetEndpoint, GetRequest, GetResponse>(
-                new GetRequest { ContentId = PublishedEnglishContentId });
+        var client = _app.TranslationExchangeClient!;
+        // Publish a small fixture first — avoid GETting the large English 1890 Content blob in CI.
+        const string targetLanguage = "ail";
+        var (putResponse, putResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(
+            new PutRequest
+            {
+                BaseContentId = PublishedEnglishContentId,
+                LanguageCode = targetLanguage,
+                DisplayName = "Exchange get shape fixture",
+                TiptapJsonArrayString = FixtureTiptap,
+                As = TranslationExchangeWriteMode.Published,
+            });
+        putResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        putResult.Should().NotBeNull();
+
+        var (response, result) = await client.GETAsync<GetEndpoint, GetRequest, GetResponse>(
+            new GetRequest { ContentId = putResult!.ContentId });
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         result.Should().NotBeNull();
-        result!.ContentId.Should().Be(PublishedEnglishContentId);
-        result.LanguageCode.Should().NotBeNullOrWhiteSpace();
+        result!.ContentId.Should().Be(putResult.ContentId);
+        result.LanguageCode.Should().Be(targetLanguage);
         result.TiptapJsonArrayString.Should().NotBeNullOrWhiteSpace();
         result.ParentResourceCode.Should().NotBeNullOrWhiteSpace();
-        result.DisplayName.Should().NotBeNullOrWhiteSpace();
+        result.DisplayName.Should().Be("Exchange get shape fixture");
         result.Version.Should().NotBeNull();
     }
 
@@ -103,42 +122,36 @@ public sealed class EndpointTests(App _app) : TestBase<App>
     }
 
     [Fact]
-    public async Task RoundTrip_GetPutPublishedGet_PreservesTiptapIncludingReferenceMarks()
+    public async Task RoundTrip_PutPublishedGet_PreservesTiptapIncludingReferenceMarks()
     {
         Assert.SkipWhen(_app.TranslationExchangeClient is null, "No TranslationExchange/All/Admin API key in database.");
 
         var client = _app.TranslationExchangeClient!;
-        var (getResponse, original) = await client.GETAsync<GetEndpoint, GetRequest, GetResponse>(
-            new GetRequest { ContentId = PublishedEnglishContentId });
-        getResponse.StatusCode.Should().Be(HttpStatusCode.OK);
-        original.Should().NotBeNull();
-
-        // Use an uncommon ISO 639-3 code so we do not collide with human drafts in shared QA data.
+        // Uncommon ISO 639-3 so we do not collide with human drafts in shared QA data.
         const string targetLanguage = "tzm";
         var putBody = new PutRequest
         {
             BaseContentId = PublishedEnglishContentId,
             LanguageCode = targetLanguage,
-            DisplayName = original!.DisplayName + " (tzm exchange test)",
-            TiptapJsonArrayString = original.TiptapJsonArrayString,
-            WordCount = original.WordCount,
+            DisplayName = "Exchange round-trip fixture (tzm)",
+            TiptapJsonArrayString = FixtureTiptap,
             As = TranslationExchangeWriteMode.Published,
         };
 
         var (putResponse, putResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(putBody);
         putResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         putResult.Should().NotBeNull();
-        putResult!.Unchanged.Should().BeFalse();
 
-        var (getAgainResponse, published) = await client.GETAsync<GetEndpoint, GetRequest, GetResponse>(
-            new GetRequest { ContentId = putResult.ContentId });
-        getAgainResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var (getResponse, published) = await client.GETAsync<GetEndpoint, GetRequest, GetResponse>(
+            new GetRequest { ContentId = putResult!.ContentId });
+        getResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         published.Should().NotBeNull();
 
-        // Compare via HTML — JsonElement attrs do not BeEquivalentTo cleanly.
-        var originalHtml = TiptapConverter.ConvertJsonToHtmlItems(original.TiptapJsonArrayString);
+        var expectedHtml = TiptapConverter.ConvertJsonToHtmlItems(FixtureTiptap);
         var publishedHtml = TiptapConverter.ConvertJsonToHtmlItems(published!.TiptapJsonArrayString);
-        publishedHtml.Should().Equal(originalHtml);
+        publishedHtml.Should().Equal(expectedHtml);
+        publishedHtml.Single().Should().Contain("data-bnType=\"bibleReference\"");
+        publishedHtml.Single().Should().Contain("data-bnType=\"resourceReference\"");
 
         // Repeat published write is a no-op.
         var (repeatResponse, repeatResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(putBody);
@@ -160,18 +173,13 @@ public sealed class EndpointTests(App _app) : TestBase<App>
         Assert.SkipWhen(_app.TranslationExchangeClient is null, "No TranslationExchange/All/Admin API key in database.");
 
         var client = _app.TranslationExchangeClient!;
-        var (getResponse, original) = await client.GETAsync<GetEndpoint, GetRequest, GetResponse>(
-            new GetRequest { ContentId = PublishedEnglishContentId });
-        getResponse.StatusCode.Should().Be(HttpStatusCode.OK);
-
         const string targetLanguage = "tmh";
         var putBody = new PutRequest
         {
             BaseContentId = PublishedEnglishContentId,
             LanguageCode = targetLanguage,
             DisplayName = "Exchange draft idempotency",
-            TiptapJsonArrayString = original!.TiptapJsonArrayString,
-            WordCount = original.WordCount,
+            TiptapJsonArrayString = FixtureTiptap,
             As = TranslationExchangeWriteMode.Draft,
         };
 

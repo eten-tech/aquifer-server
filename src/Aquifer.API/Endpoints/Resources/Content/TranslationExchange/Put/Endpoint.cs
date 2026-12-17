@@ -41,15 +41,23 @@ public class Endpoint(
             return;
         }
 
+        // Do not Include Versions — that loads every version's Content blob for the base article.
         var baseContent = await dbContext.ResourceContents
-            .AsTracking()
-            .Where(x => x.Id == request.BaseContentId)
-            .Include(x => x.Versions)
-            .Include(x => x.Resource)
+            .AsNoTracking()
+            .Where(x => x.Id == request.BaseContentId && x.MediaType == ResourceContentMediaType.Text)
+            .Select(x => new
+            {
+                x.Id,
+                x.LanguageId,
+                x.ResourceId,
+                HasPublished = x.Versions.Any(v => v.IsPublished),
+                PublishedWordCount = x.Versions
+                    .Where(v => v.IsPublished)
+                    .Select(v => v.WordCount)
+                    .FirstOrDefault(),
+            })
             .SingleOrDefaultAsync(ct);
-        if (baseContent is null ||
-            baseContent.MediaType != ResourceContentMediaType.Text ||
-            !baseContent.Versions.Any(v => v.IsPublished))
+        if (baseContent is null || !baseContent.HasPublished)
         {
             await SendNotFoundAsync(ct);
             return;
@@ -60,7 +68,7 @@ public class Endpoint(
         var wordCount = request.WordCount ??
             TiptapConverter.ConvertJsonToHtmlItems(contentJson).Sum(HtmlUtilities.GetWordCount);
 
-        var translation = await ResolveTranslationAsync(baseContent, language.Id, ct);
+        var translation = await ResolveTranslationAsync(baseContent.ResourceId, language.Id, ct);
         var draft = translation?.Versions.SingleOrDefault(v => v.IsDraft);
         var published = translation?.Versions.SingleOrDefault(v => v.IsPublished);
 
@@ -89,7 +97,9 @@ public class Endpoint(
             translation,
             draft,
             published,
-            baseContent,
+            baseContent.LanguageId,
+            baseContent.ResourceId,
+            baseContent.PublishedWordCount,
             language.Id,
             request.DisplayName,
             contentJson,
@@ -126,19 +136,33 @@ public class Endpoint(
     }
 
     private async Task<ResourceContentEntity?> ResolveTranslationAsync(
-        ResourceContentEntity baseContent,
+        int resourceId,
         int languageId,
         CancellationToken ct)
     {
-        return await dbContext.ResourceContents
+        var translation = await dbContext.ResourceContents
             .AsTracking()
-            .Include(x => x.Versions)
-            .ThenInclude(v => v.ResourceContentVersionStatusHistories)
             .SingleOrDefaultAsync(
-                x => x.ResourceId == baseContent.ResourceId &&
+                x => x.ResourceId == resourceId &&
                     x.LanguageId == languageId &&
                     x.MediaType == ResourceContentMediaType.Text,
                 ct);
+
+        if (translation is null)
+        {
+            return null;
+        }
+
+        // Load only the open draft / published rows (plus status history for conflict checks).
+        // Avoid pulling every historical version's Content blob.
+        await dbContext.Entry(translation)
+            .Collection(x => x.Versions)
+            .Query()
+            .Where(v => v.IsDraft || v.IsPublished)
+            .Include(v => v.ResourceContentVersionStatusHistories)
+            .LoadAsync(ct);
+
+        return translation;
     }
 
     private static bool TryGetUnchangedResponse(
@@ -191,7 +215,9 @@ public class Endpoint(
         ResourceContentEntity? translation,
         ResourceContentVersionEntity? draft,
         ResourceContentVersionEntity? published,
-        ResourceContentEntity baseContent,
+        int baseLanguageId,
+        int resourceId,
+        int? sourceWordCount,
         int languageId,
         string displayName,
         string contentJson,
@@ -211,14 +237,14 @@ public class Endpoint(
                 Content = contentJson,
                 ContentSize = contentSize,
                 WordCount = wordCount,
-                SourceWordCount = baseContent.Versions.Single(v => v.IsPublished).WordCount,
+                SourceWordCount = sourceWordCount,
                 Version = 1,
             };
             translation = new ResourceContentEntity
             {
-                SourceLanguageId = baseContent.LanguageId,
+                SourceLanguageId = baseLanguageId,
                 LanguageId = languageId,
-                ResourceId = baseContent.ResourceId,
+                ResourceId = resourceId,
                 MediaType = ResourceContentMediaType.Text,
                 Status = ResourceContentStatus.TranslationEditorReview,
                 Trusted = true,
@@ -237,7 +263,9 @@ public class Endpoint(
 
         if (draft is null)
         {
-            var nextVersion = (translation.Versions.MaxBy(v => v.Version)?.Version ?? 0) + 1;
+            var maxVersion = await dbContext.ResourceContentVersions
+                .Where(v => v.ResourceContentId == translation.Id)
+                .MaxAsync(v => (int?)v.Version, ct) ?? 0;
             draft = new ResourceContentVersionEntity
             {
                 IsPublished = false,
@@ -248,7 +276,7 @@ public class Endpoint(
                 ContentSize = contentSize,
                 WordCount = wordCount,
                 SourceWordCount = published?.WordCount ?? wordCount,
-                Version = nextVersion,
+                Version = maxVersion + 1,
                 ResourceContentId = translation.Id,
                 ResourceContent = translation,
             };

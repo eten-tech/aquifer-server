@@ -16,28 +16,35 @@ public class Endpoint(AquiferDbContext dbContext) : Endpoint<Request, Response>
 
     public override async Task HandleAsync(Request request, CancellationToken ct)
     {
-        // Keep the published payload query narrow; verses/passages/associations
-        // are loaded separately to avoid a cartesian explosion / SQL timeout.
-        var content = await dbContext.ResourceContents
+        // Split metadata / published payload / associations into separate queries.
+        // A single projection that pulls Content + collection navigations times out in CI.
+        var header = await dbContext.ResourceContents
             .AsNoTracking()
-            .Where(rc => rc.Id == request.ContentId)
+            .Where(rc => rc.Id == request.ContentId && rc.MediaType == ResourceContentMediaType.Text)
             .Select(rc => new
             {
                 rc.Id,
                 rc.ResourceId,
-                rc.MediaType,
                 LanguageCode = rc.Language.ISO6393Code,
                 rc.Resource.EnglishLabel,
                 rc.Resource.ExternalId,
                 ParentResourceCode = rc.Resource.ParentResource.Code,
-                Published = rc.Versions
-                    .Where(v => v.IsPublished)
-                    .Select(v => new { v.DisplayName, v.Content, v.WordCount, v.Version })
-                    .FirstOrDefault(),
             })
             .SingleOrDefaultAsync(ct);
 
-        if (content?.Published is null || content.MediaType != ResourceContentMediaType.Text)
+        if (header is null)
+        {
+            await SendNotFoundAsync(ct);
+            return;
+        }
+
+        var published = await dbContext.ResourceContentVersions
+            .AsNoTracking()
+            .Where(v => v.ResourceContentId == header.Id && v.IsPublished)
+            .Select(v => new { v.DisplayName, v.Content, v.WordCount, v.Version })
+            .SingleOrDefaultAsync(ct);
+
+        if (published is null)
         {
             await SendNotFoundAsync(ct);
             return;
@@ -45,19 +52,19 @@ public class Endpoint(AquiferDbContext dbContext) : Endpoint<Request, Response>
 
         var verses = await dbContext.VerseResources
             .AsNoTracking()
-            .Where(vr => vr.ResourceId == content.ResourceId)
+            .Where(vr => vr.ResourceId == header.ResourceId)
             .Select(vr => vr.VerseId)
             .ToListAsync(ct);
 
         var passages = await dbContext.PassageResources
             .AsNoTracking()
-            .Where(pr => pr.ResourceId == content.ResourceId)
+            .Where(pr => pr.ResourceId == header.ResourceId)
             .Select(pr => new { pr.Passage.StartVerseId, pr.Passage.EndVerseId })
             .ToListAsync(ct);
 
         var associated = await dbContext.AssociatedResources
             .AsNoTracking()
-            .Where(ar => ar.ResourceId == content.ResourceId)
+            .Where(ar => ar.ResourceId == header.ResourceId)
             .Select(ar => new
             {
                 ar.AssociatedResource.ExternalId,
@@ -67,15 +74,15 @@ public class Endpoint(AquiferDbContext dbContext) : Endpoint<Request, Response>
 
         await SendOkAsync(
             LoadFormatMapper.Map(
-                content.Id,
-                content.ParentResourceCode,
-                content.ExternalId,
-                content.LanguageCode,
-                content.Published.DisplayName,
-                content.EnglishLabel,
-                content.Published.Content,
-                content.Published.WordCount,
-                content.Published.Version,
+                header.Id,
+                header.ParentResourceCode,
+                header.ExternalId,
+                header.LanguageCode,
+                published.DisplayName,
+                header.EnglishLabel,
+                published.Content,
+                published.WordCount,
+                published.Version,
                 passages.Select(p => (p.StartVerseId, p.EndVerseId)),
                 verses,
                 associated.Select(a => (a.ParentCode, a.ExternalId))),

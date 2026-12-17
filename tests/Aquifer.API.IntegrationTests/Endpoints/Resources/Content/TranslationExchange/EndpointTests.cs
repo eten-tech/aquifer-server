@@ -139,8 +139,6 @@ public sealed class EndpointTests(App _app) : TestBase<App>
         var originalHtml = TiptapConverter.ConvertJsonToHtmlItems(original.TiptapJsonArrayString);
         var publishedHtml = TiptapConverter.ConvertJsonToHtmlItems(published!.TiptapJsonArrayString);
         publishedHtml.Should().Equal(originalHtml);
-        publishedHtml.Should().Contain(html => html.Contains("data-bnType=\"bibleReference\"") ||
-            originalHtml.All(h => !h.Contains("data-bnType=\"bibleReference\"")));
 
         // Repeat published write is a no-op.
         var (repeatResponse, repeatResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(putBody);

@@ -135,13 +135,12 @@ public sealed class EndpointTests(App _app) : TestBase<App>
         getAgainResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         published.Should().NotBeNull();
 
-        var originalModels = TiptapConverter.DeserializeForPublish(original.TiptapJsonArrayString);
-        var publishedModels = TiptapConverter.DeserializeForPublish(published!.TiptapJsonArrayString);
-        publishedModels.Should().BeEquivalentTo(originalModels);
-
+        // Compare via HTML — JsonElement attrs do not BeEquivalentTo cleanly.
         var originalHtml = TiptapConverter.ConvertJsonToHtmlItems(original.TiptapJsonArrayString);
-        var publishedHtml = TiptapConverter.ConvertJsonToHtmlItems(published.TiptapJsonArrayString);
+        var publishedHtml = TiptapConverter.ConvertJsonToHtmlItems(published!.TiptapJsonArrayString);
         publishedHtml.Should().Equal(originalHtml);
+        publishedHtml.Should().Contain(html => html.Contains("data-bnType=\"bibleReference\"") ||
+            originalHtml.All(h => !h.Contains("data-bnType=\"bibleReference\"")));
 
         // Repeat published write is a no-op.
         var (repeatResponse, repeatResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(putBody);

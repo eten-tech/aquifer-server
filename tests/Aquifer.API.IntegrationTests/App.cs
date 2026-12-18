@@ -45,6 +45,13 @@ public sealed class App : AppFixture<Program>
     private const int PublishedEnglishContentIdForCleanup = 1890;
     private static readonly TimeSpan s_staleTestTranslationAge = TimeSpan.FromHours(1);
 
+    /// <summary>
+    /// FastEndpoints caches the WAF per fixture type, so <see cref="PreSetupAsync"/> /
+    /// <see cref="ConfigureApp"/> run once, while <see cref="SetupAsync"/> runs per instance.
+    /// Service user id must therefore be static for config binding.
+    /// </summary>
+    private static int? s_resolvedTranslationExchangeServiceUserId;
+
     public HttpClient AnonymousClient { get; private set; } = null!;
     public HttpClient PublisherClient { get; private set; } = null!;
     public HttpClient ManagerClient { get; private set; } = null!;
@@ -63,41 +70,51 @@ public sealed class App : AppFixture<Program>
     /// </summary>
     private IHost Host { get; set; } = null!;
 
-    private int? _resolvedTranslationExchangeServiceUserId;
-
     /// <summary>
-    /// Resolve a real Users.Id before the API host binds TranslationExchange options,
+    /// Resolve a real Users.Id before the cached WAF binds TranslationExchange options,
     /// so ServiceUserId can stay init-only on the options class.
     /// </summary>
     protected override async ValueTask PreSetupAsync()
     {
-        InitializeIntegrationTestAppHost();
+        if (s_resolvedTranslationExchangeServiceUserId is > 0)
+        {
+            return;
+        }
 
         var envOverride = Environment.GetEnvironmentVariable("TranslationExchange__ServiceUserId");
         if (!string.IsNullOrWhiteSpace(envOverride) &&
             int.TryParse(envOverride, out var envUserId) &&
             envUserId > 0)
         {
-            _resolvedTranslationExchangeServiceUserId = envUserId;
+            s_resolvedTranslationExchangeServiceUserId = envUserId;
             return;
         }
 
-        using var scope = Host.Services.GetRequiredService<IServiceScopeFactory>().CreateScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<AquiferDbContext>();
+        // Temporary host only for the Users lookup; SetupAsync builds the per-instance Host.
+        var lookupHost = CreateIntegrationTestAppHost();
+        try
+        {
+            using var scope = lookupHost.Services.GetRequiredService<IServiceScopeFactory>().CreateScope();
+            var dbContext = scope.ServiceProvider.GetRequiredService<AquiferDbContext>();
 
-        var publisherEmail = GetTestUserEmail(UserRole.Publisher);
-        _resolvedTranslationExchangeServiceUserId = await dbContext.Users
-                .AsNoTracking()
-                .Where(u => u.Email == publisherEmail)
-                .Select(u => (int?)u.Id)
-                .FirstOrDefaultAsync(CancellationToken.None)
-            ?? await dbContext.Users
-                .AsNoTracking()
-                .OrderBy(u => u.Id)
-                .Select(u => (int?)u.Id)
-                .FirstOrDefaultAsync(CancellationToken.None)
-            ?? throw new InvalidOperationException(
-                "No Users row available to use as TranslationExchange:ServiceUserId.");
+            var publisherEmail = GetTestUserEmail(UserRole.Publisher);
+            s_resolvedTranslationExchangeServiceUserId = await dbContext.Users
+                    .AsNoTracking()
+                    .Where(u => u.Email == publisherEmail)
+                    .Select(u => (int?)u.Id)
+                    .FirstOrDefaultAsync(CancellationToken.None)
+                ?? await dbContext.Users
+                    .AsNoTracking()
+                    .OrderBy(u => u.Id)
+                    .Select(u => (int?)u.Id)
+                    .FirstOrDefaultAsync(CancellationToken.None)
+                ?? throw new InvalidOperationException(
+                    "No Users row available to use as TranslationExchange:ServiceUserId.");
+        }
+        finally
+        {
+            lookupHost.Dispose();
+        }
     }
 
     /// <summary>
@@ -114,7 +131,7 @@ public sealed class App : AppFixture<Program>
         }
 
         // Resolved in PreSetupAsync (or env override) so options bind read-only after startup.
-        var serviceUserId = _resolvedTranslationExchangeServiceUserId?.ToString()
+        var serviceUserId = s_resolvedTranslationExchangeServiceUserId?.ToString()
             ?? Environment.GetEnvironmentVariable("TranslationExchange__ServiceUserId")
             ?? "0";
 
@@ -146,7 +163,8 @@ public sealed class App : AppFixture<Program>
     {
         try
         {
-            // Host is initialized in PreSetupAsync so ServiceUserId can bind via configuration.
+            // Per fixture instance (WAF is cached; PreSetupAsync only runs on cache miss).
+            InitializeIntegrationTestAppHost();
 
             // Get an auth service using the API's configuration (NOT the integration test project's configuration) in order to
             // use the management API to set the test user password.
@@ -527,7 +545,12 @@ public sealed class App : AppFixture<Program>
 
     private void InitializeIntegrationTestAppHost()
     {
-        Host = Microsoft.Extensions
+        Host = CreateIntegrationTestAppHost();
+    }
+
+    private static IHost CreateIntegrationTestAppHost()
+    {
+        return Microsoft.Extensions
             .Hosting
             .Host
             .CreateDefaultBuilder()
@@ -557,7 +580,6 @@ public sealed class App : AppFixture<Program>
             .Build();
 
         // There's no need to start/stop the host; we're only using it to build configuration and services.
-        //await Host.StartAsync();
     }
 
     public sealed class DevNullOutputCacheStore : IOutputCacheStore

@@ -25,7 +25,7 @@ public class TranslationExchangeOptions
     /// <summary>
     /// Users.Id used for status / assignment history on service writes.
     /// </summary>
-    public required int ServiceUserId { get; set; }
+    public required int ServiceUserId { get; init; }
 }
 
 public class NotificationOptions

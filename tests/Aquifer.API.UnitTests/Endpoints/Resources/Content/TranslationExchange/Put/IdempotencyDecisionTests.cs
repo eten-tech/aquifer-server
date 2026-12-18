@@ -5,11 +5,12 @@ using Aquifer.Data.Entities;
 namespace Aquifer.API.UnitTests.Endpoints.Resources.Content.TranslationExchange.Put;
 
 /// <summary>
-/// Documents the unchanged / no-op decision matrix used by the PUT handler.
+/// Covers <see cref="TranslationExchangeHelpers.FindUnchangedVersion"/> decision matrix.
 /// </summary>
 public sealed class IdempotencyDecisionTests
 {
     private const string Content = """[{"tiptap":{"type":"doc","content":[]}}]""";
+    private const string OtherContent = """[{"tiptap":{"type":"doc","content":[{"type":"paragraph"}]}}]""";
     private const string DisplayName = "Title";
 
     [Theory]
@@ -18,48 +19,92 @@ public sealed class IdempotencyDecisionTests
     [InlineData(TranslationExchangeWriteMode.Published, false, true, true)]
     [InlineData(TranslationExchangeWriteMode.Published, true, true, false)]
     [InlineData(TranslationExchangeWriteMode.Draft, false, false, false)]
-    public void ShouldNoOp_MatchesExpected(
+    public void FindUnchangedVersion_MatchesExpected(
         TranslationExchangeWriteMode asMode,
         bool hasMatchingDraft,
         bool hasMatchingPublished,
         bool expectedNoOp)
     {
         var draft = hasMatchingDraft
-            ? new ResourceContentVersionEntity { DisplayName = DisplayName, Content = Content, IsDraft = true }
+            ? new ResourceContentVersionEntity { Id = 11, DisplayName = DisplayName, Content = Content, IsDraft = true }
             : null;
         var published = hasMatchingPublished
-            ? new ResourceContentVersionEntity { DisplayName = DisplayName, Content = Content, IsPublished = true }
+            ? new ResourceContentVersionEntity { Id = 22, DisplayName = DisplayName, Content = Content, IsPublished = true }
             : null;
 
-        var shouldNoOp = ShouldNoOp(asMode, draft, published, DisplayName, Content);
-        shouldNoOp.Should().Be(expectedNoOp);
+        var unchanged = TranslationExchangeHelpers.FindUnchangedVersion(
+            asMode,
+            draft,
+            published,
+            DisplayName,
+            Content);
+
+        if (expectedNoOp)
+        {
+            unchanged.Should().NotBeNull();
+            if (hasMatchingDraft && asMode == TranslationExchangeWriteMode.Draft)
+            {
+                unchanged!.Id.Should().Be(11);
+            }
+            else
+            {
+                unchanged!.Id.Should().Be(22);
+            }
+        }
+        else
+        {
+            unchanged.Should().BeNull();
+        }
     }
 
-    /// <summary>
-    /// Mirrors Put/Endpoint.TryGetUnchangedResponse rules for unit coverage.
-    /// </summary>
-    private static bool ShouldNoOp(
-        TranslationExchangeWriteMode asMode,
-        ResourceContentVersionEntity? draft,
-        ResourceContentVersionEntity? published,
-        string displayName,
-        string contentJson)
+    [Fact]
+    public void FindUnchangedVersion_DraftDiffers_ReturnsNull()
     {
-        if (asMode == TranslationExchangeWriteMode.Draft &&
-            draft is not null &&
-            TranslationExchangeHelpers.MatchesVersion(draft, displayName, contentJson))
+        var draft = new ResourceContentVersionEntity
         {
-            return true;
-        }
+            Id = 11,
+            DisplayName = DisplayName,
+            Content = OtherContent,
+            IsDraft = true,
+        };
 
-        if (draft is null &&
-            published is not null &&
-            TranslationExchangeHelpers.MatchesVersion(published, displayName, contentJson) &&
-            asMode is TranslationExchangeWriteMode.Draft or TranslationExchangeWriteMode.Published)
+        TranslationExchangeHelpers
+            .FindUnchangedVersion(
+                TranslationExchangeWriteMode.Draft,
+                draft,
+                published: null,
+                DisplayName,
+                Content)
+            .Should()
+            .BeNull();
+    }
+
+    [Fact]
+    public void FindUnchangedVersion_PublishedMode_WithMatchingDraft_ReturnsNull()
+    {
+        var draft = new ResourceContentVersionEntity
         {
-            return true;
-        }
+            Id = 11,
+            DisplayName = DisplayName,
+            Content = Content,
+            IsDraft = true,
+        };
+        var published = new ResourceContentVersionEntity
+        {
+            Id = 22,
+            DisplayName = DisplayName,
+            Content = Content,
+            IsPublished = true,
+        };
 
-        return false;
+        TranslationExchangeHelpers
+            .FindUnchangedVersion(
+                TranslationExchangeWriteMode.Published,
+                draft,
+                published,
+                DisplayName,
+                Content)
+            .Should()
+            .BeNull();
     }
 }

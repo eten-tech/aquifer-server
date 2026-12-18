@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Aquifer.API.Endpoints.Resources.Content.TranslationExchange.Put;
 using Aquifer.Common.Tiptap;
 using Aquifer.Common.Utilities;
 using Aquifer.Data.Entities;
@@ -47,5 +48,32 @@ public static class TranslationExchangeHelpers
     public static bool MatchesVersion(ResourceContentVersionEntity version, string displayName, string contentJson)
     {
         return version.DisplayName == displayName && ContentEquals(version.Content, contentJson);
+    }
+
+    /// <summary>
+    /// Returns the version that makes a PUT a no-op, or null when a write is required.
+    /// </summary>
+    public static ResourceContentVersionEntity? FindUnchangedVersion(
+        TranslationExchangeWriteMode mode,
+        ResourceContentVersionEntity? draft,
+        ResourceContentVersionEntity? published,
+        string displayName,
+        string contentJson)
+    {
+        if (mode == TranslationExchangeWriteMode.Draft &&
+            draft is not null &&
+            MatchesVersion(draft, displayName, contentJson))
+        {
+            return draft;
+        }
+
+        if (draft is null &&
+            published is not null &&
+            MatchesVersion(published, displayName, contentJson))
+        {
+            return published;
+        }
+
+        return null;
     }
 }

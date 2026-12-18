@@ -45,17 +45,15 @@ public class Endpoint(
         var baseContent = await dbContext.ResourceContents
             .AsNoTracking()
             .Where(x => x.Id == request.BaseContentId && x.MediaType == ResourceContentMediaType.Text)
-            .Select(x => new
-            {
+            .Select(x => new BaseContentInfo(
                 x.Id,
                 x.LanguageId,
                 x.ResourceId,
-                HasPublished = x.Versions.Any(v => v.IsPublished),
-                PublishedWordCount = x.Versions
+                x.Versions.Any(v => v.IsPublished),
+                x.Versions
                     .Where(v => v.IsPublished)
                     .Select(v => v.WordCount)
-                    .FirstOrDefault(),
-            })
+                    .FirstOrDefault()))
             .SingleOrDefaultAsync(ct);
         if (baseContent is null || !baseContent.HasPublished)
         {
@@ -64,9 +62,12 @@ public class Endpoint(
         }
 
         var contentJson = TranslationExchangeHelpers.NormalizeTiptapJson(request.TiptapJsonArrayString);
-        var contentSize = Encoding.UTF8.GetByteCount(contentJson);
-        var wordCount = request.WordCount ??
-            TiptapConverter.ConvertJsonToHtmlItems(contentJson).Sum(HtmlUtilities.GetWordCount);
+        var draftContent = new DraftContent(
+            request.DisplayName,
+            contentJson,
+            Encoding.UTF8.GetByteCount(contentJson),
+            request.WordCount ??
+            TiptapConverter.ConvertJsonToHtmlItems(contentJson).Sum(HtmlUtilities.GetWordCount));
 
         var translation = await ResolveTranslationAsync(baseContent.ResourceId, language.Id, ct);
         var draft = translation?.Versions.SingleOrDefault(v => v.IsDraft);
@@ -87,9 +88,25 @@ public class Endpoint(
             return;
         }
 
-        if (TryGetUnchangedResponse(request, translation, draft, published, contentJson, out var unchangedResponse))
+        var unchangedVersion = translation is null
+            ? null
+            : TranslationExchangeHelpers.FindUnchangedVersion(
+                request.As,
+                draft,
+                published,
+                draftContent.DisplayName,
+                draftContent.ContentJson);
+        if (unchangedVersion is not null)
         {
-            await SendOkAsync(unchangedResponse!, ct);
+            await SendOkAsync(
+                new Response
+                {
+                    ContentId = translation!.Id,
+                    VersionId = unchangedVersion.Id,
+                    As = request.As,
+                    Unchanged = true,
+                },
+                ct);
             return;
         }
 
@@ -97,14 +114,9 @@ public class Endpoint(
             translation,
             draft,
             published,
-            baseContent.LanguageId,
-            baseContent.ResourceId,
-            baseContent.PublishedWordCount,
+            baseContent,
             language.Id,
-            request.DisplayName,
-            contentJson,
-            contentSize,
-            wordCount,
+            draftContent,
             serviceUserId,
             ct);
 
@@ -165,64 +177,13 @@ public class Endpoint(
         return translation;
     }
 
-    private static bool TryGetUnchangedResponse(
-        Request request,
-        ResourceContentEntity? translation,
-        ResourceContentVersionEntity? draft,
-        ResourceContentVersionEntity? published,
-        string contentJson,
-        out Response? response)
-    {
-        response = null;
-        if (translation is null)
-        {
-            return false;
-        }
-
-        if (request.As == TranslationExchangeWriteMode.Draft &&
-            draft is not null &&
-            TranslationExchangeHelpers.MatchesVersion(draft, request.DisplayName, contentJson))
-        {
-            response = new Response
-            {
-                ContentId = translation.Id,
-                VersionId = draft.Id,
-                As = request.As,
-                Unchanged = true,
-            };
-            return true;
-        }
-
-        if (draft is null &&
-            published is not null &&
-            TranslationExchangeHelpers.MatchesVersion(published, request.DisplayName, contentJson) &&
-            request.As is TranslationExchangeWriteMode.Draft or TranslationExchangeWriteMode.Published)
-        {
-            response = new Response
-            {
-                ContentId = translation.Id,
-                VersionId = published.Id,
-                As = request.As,
-                Unchanged = true,
-            };
-            return true;
-        }
-
-        return false;
-    }
-
     private async Task<ResourceContentVersionEntity> UpsertDraftAsync(
         ResourceContentEntity? translation,
         ResourceContentVersionEntity? draft,
         ResourceContentVersionEntity? published,
-        int baseLanguageId,
-        int resourceId,
-        int? sourceWordCount,
+        BaseContentInfo baseContent,
         int languageId,
-        string displayName,
-        string contentJson,
-        int contentSize,
-        int wordCount,
+        DraftContent draftContent,
         int serviceUserId,
         CancellationToken ct)
     {
@@ -233,18 +194,18 @@ public class Endpoint(
                 IsPublished = false,
                 IsDraft = true,
                 ReviewLevel = ResourceContentVersionReviewLevel.Professional,
-                DisplayName = displayName,
-                Content = contentJson,
-                ContentSize = contentSize,
-                WordCount = wordCount,
-                SourceWordCount = sourceWordCount,
+                DisplayName = draftContent.DisplayName,
+                Content = draftContent.ContentJson,
+                ContentSize = draftContent.ContentSize,
+                WordCount = draftContent.WordCount,
+                SourceWordCount = baseContent.PublishedWordCount,
                 Version = 1,
             };
             translation = new ResourceContentEntity
             {
-                SourceLanguageId = baseLanguageId,
+                SourceLanguageId = baseContent.LanguageId,
                 LanguageId = languageId,
-                ResourceId = resourceId,
+                ResourceId = baseContent.ResourceId,
                 MediaType = ResourceContentMediaType.Text,
                 Status = ResourceContentStatus.TranslationEditorReview,
                 Trusted = true,
@@ -271,11 +232,11 @@ public class Endpoint(
                 IsPublished = false,
                 IsDraft = true,
                 ReviewLevel = ResourceContentVersionReviewLevel.Professional,
-                DisplayName = displayName,
-                Content = contentJson,
-                ContentSize = contentSize,
-                WordCount = wordCount,
-                SourceWordCount = published?.WordCount ?? wordCount,
+                DisplayName = draftContent.DisplayName,
+                Content = draftContent.ContentJson,
+                ContentSize = draftContent.ContentSize,
+                WordCount = draftContent.WordCount,
+                SourceWordCount = published?.WordCount ?? draftContent.WordCount,
                 Version = maxVersion + 1,
                 ResourceContentId = translation.Id,
                 ResourceContent = translation,
@@ -291,11 +252,24 @@ public class Endpoint(
             return draft;
         }
 
-        draft.DisplayName = displayName;
-        draft.Content = contentJson;
-        draft.ContentSize = contentSize;
-        draft.WordCount = wordCount;
+        draft.DisplayName = draftContent.DisplayName;
+        draft.Content = draftContent.ContentJson;
+        draft.ContentSize = draftContent.ContentSize;
+        draft.WordCount = draftContent.WordCount;
         translation.ContentUpdated = DateTime.UtcNow;
         return draft;
     }
+
+    private sealed record BaseContentInfo(
+        int Id,
+        int LanguageId,
+        int ResourceId,
+        bool HasPublished,
+        int? PublishedWordCount);
+
+    private sealed record DraftContent(
+        string DisplayName,
+        string ContentJson,
+        int ContentSize,
+        int WordCount);
 }

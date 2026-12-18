@@ -6,6 +6,8 @@ using FastEndpoints.Testing;
 using GetEndpoint = Aquifer.API.Endpoints.Resources.Content.TranslationExchange.Get.Endpoint;
 using GetRequest = Aquifer.API.Endpoints.Resources.Content.TranslationExchange.Get.Request;
 using GetResponse = Aquifer.API.Endpoints.Resources.Content.TranslationExchange.Get.Response;
+using PublishEndpoint = Aquifer.API.Endpoints.Resources.Content.Publish.Endpoint;
+using PublishRequest = Aquifer.API.Endpoints.Resources.Content.Publish.Request;
 using PutEndpoint = Aquifer.API.Endpoints.Resources.Content.TranslationExchange.Put.Endpoint;
 using PutRequest = Aquifer.API.Endpoints.Resources.Content.TranslationExchange.Put.Request;
 using PutResponse = Aquifer.API.Endpoints.Resources.Content.TranslationExchange.Put.Response;
@@ -47,6 +49,11 @@ public sealed class EndpointTests(App _app) : TestBase<App>
         }
     }
 
+    private static string TestDisplayName(string suffix)
+    {
+        return $"{App.TestTranslationDisplayNamePrefix}{suffix}";
+    }
+
     [Fact]
     public async Task Get_NoApiKey_ShouldReturnUnauthorized()
     {
@@ -73,7 +80,7 @@ public sealed class EndpointTests(App _app) : TestBase<App>
             {
                 BaseContentId = PublishedEnglishContentId,
                 LanguageCode = "fra",
-                DisplayName = "Test",
+                DisplayName = TestDisplayName("auth"),
                 TiptapJsonArrayString = "[]",
                 As = TranslationExchangeWriteMode.Draft,
             });
@@ -88,29 +95,39 @@ public sealed class EndpointTests(App _app) : TestBase<App>
 
         var client = _app.TranslationExchangeClient!;
         var targetLanguage = await TakeUnusedTargetLanguageAsync();
-        var (putResponse, putResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(
-            new PutRequest
-            {
-                BaseContentId = PublishedEnglishContentId,
-                LanguageCode = targetLanguage,
-                DisplayName = "Exchange get shape fixture",
-                TiptapJsonArrayString = FixtureTiptap,
-                As = TranslationExchangeWriteMode.Published,
-            });
-        putResponse.StatusCode.Should().Be(HttpStatusCode.OK);
-        putResult.Should().NotBeNull();
+        try
+        {
+            var (putResponse, putResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(
+                new PutRequest
+                {
+                    BaseContentId = PublishedEnglishContentId,
+                    LanguageCode = targetLanguage,
+                    DisplayName = TestDisplayName("get shape fixture"),
+                    TiptapJsonArrayString = FixtureTiptap,
+                    As = TranslationExchangeWriteMode.Published,
+                });
+            putResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            putResult.Should().NotBeNull();
 
-        var (response, result) = await client.GETAsync<GetEndpoint, GetRequest, GetResponse>(
-            new GetRequest { ContentId = putResult!.ContentId });
+            var (response, result) = await client.GETAsync<GetEndpoint, GetRequest, GetResponse>(
+                new GetRequest { ContentId = putResult!.ContentId });
 
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        result.Should().NotBeNull();
-        result!.ContentId.Should().Be(putResult.ContentId);
-        result.LanguageCode.Should().Be(targetLanguage);
-        result.TiptapJsonArrayString.Should().NotBeNullOrWhiteSpace();
-        result.ParentResourceCode.Should().NotBeNullOrWhiteSpace();
-        result.DisplayName.Should().Be("Exchange get shape fixture");
-        result.Version.Should().NotBeNull();
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            result.Should().NotBeNull();
+            result!.ContentId.Should().Be(putResult.ContentId);
+            result.LanguageCode.Should().Be(targetLanguage);
+            result.TiptapJsonArrayString.Should().NotBeNullOrWhiteSpace();
+            result.ParentResourceCode.Should().NotBeNullOrWhiteSpace();
+            result.DisplayName.Should().Be(TestDisplayName("get shape fixture"));
+            result.Version.Should().NotBeNull();
+        }
+        finally
+        {
+            await _app.DeleteTestTranslationAsync(
+                PublishedEnglishContentId,
+                targetLanguage,
+                TestContext.Current.CancellationToken);
+        }
     }
 
     [Fact]
@@ -135,7 +152,7 @@ public sealed class EndpointTests(App _app) : TestBase<App>
             {
                 BaseContentId = PublishedEnglishContentId,
                 LanguageCode = "fra",
-                DisplayName = "Invalid",
+                DisplayName = TestDisplayName("invalid"),
                 TiptapJsonArrayString = "not-json",
                 As = TranslationExchangeWriteMode.Draft,
             });
@@ -150,42 +167,52 @@ public sealed class EndpointTests(App _app) : TestBase<App>
 
         var client = _app.TranslationExchangeClient!;
         var targetLanguage = await TakeUnusedTargetLanguageAsync();
-        var putBody = new PutRequest
+        try
         {
-            BaseContentId = PublishedEnglishContentId,
-            LanguageCode = targetLanguage,
-            DisplayName = $"Exchange round-trip fixture ({targetLanguage})",
-            TiptapJsonArrayString = FixtureTiptap,
-            As = TranslationExchangeWriteMode.Published,
-        };
+            var putBody = new PutRequest
+            {
+                BaseContentId = PublishedEnglishContentId,
+                LanguageCode = targetLanguage,
+                DisplayName = TestDisplayName($"round-trip fixture ({targetLanguage})"),
+                TiptapJsonArrayString = FixtureTiptap,
+                As = TranslationExchangeWriteMode.Published,
+            };
 
-        var (putResponse, putResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(putBody);
-        putResponse.StatusCode.Should().Be(HttpStatusCode.OK);
-        putResult.Should().NotBeNull();
+            var (putResponse, putResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(putBody);
+            putResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            putResult.Should().NotBeNull();
 
-        var (getResponse, published) = await client.GETAsync<GetEndpoint, GetRequest, GetResponse>(
-            new GetRequest { ContentId = putResult!.ContentId });
-        getResponse.StatusCode.Should().Be(HttpStatusCode.OK);
-        published.Should().NotBeNull();
+            var (getResponse, published) = await client.GETAsync<GetEndpoint, GetRequest, GetResponse>(
+                new GetRequest { ContentId = putResult!.ContentId });
+            getResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            published.Should().NotBeNull();
 
-        var expectedHtml = TiptapConverter.ConvertJsonToHtmlItems(FixtureTiptap);
-        var publishedHtml = TiptapConverter.ConvertJsonToHtmlItems(published!.TiptapJsonArrayString);
-        publishedHtml.Should().Equal(expectedHtml);
-        publishedHtml.Single().Should().Contain("data-bnType=\"bibleReference\"");
-        publishedHtml.Single().Should().Contain("data-bnType=\"resourceReference\"");
+            var expectedHtml = TiptapConverter.ConvertJsonToHtmlItems(FixtureTiptap);
+            var publishedHtml = TiptapConverter.ConvertJsonToHtmlItems(published!.TiptapJsonArrayString);
+            publishedHtml.Should().Equal(expectedHtml);
+            publishedHtml.Single().Should().Contain("data-bnType=\"bibleReference\"");
+            publishedHtml.Single().Should().Contain("data-bnType=\"resourceReference\"");
 
-        // Repeat published write is a no-op.
-        var (repeatResponse, repeatResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(putBody);
-        repeatResponse.StatusCode.Should().Be(HttpStatusCode.OK);
-        repeatResult!.Unchanged.Should().BeTrue();
-        repeatResult.VersionId.Should().Be(putResult.VersionId);
+            // Repeat published write is a no-op.
+            var (repeatResponse, repeatResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(putBody);
+            repeatResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            repeatResult!.Unchanged.Should().BeTrue();
+            repeatResult.VersionId.Should().Be(putResult.VersionId);
 
-        // Draft matching published with no open draft is also a no-op.
-        putBody.As = TranslationExchangeWriteMode.Draft;
-        var (draftMatchResponse, draftMatchResult) =
-            await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(putBody);
-        draftMatchResponse.StatusCode.Should().Be(HttpStatusCode.OK);
-        draftMatchResult!.Unchanged.Should().BeTrue();
+            // Draft matching published with no open draft is also a no-op.
+            putBody.As = TranslationExchangeWriteMode.Draft;
+            var (draftMatchResponse, draftMatchResult) =
+                await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(putBody);
+            draftMatchResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            draftMatchResult!.Unchanged.Should().BeTrue();
+        }
+        finally
+        {
+            await _app.DeleteTestTranslationAsync(
+                PublishedEnglishContentId,
+                targetLanguage,
+                TestContext.Current.CancellationToken);
+        }
     }
 
     [Fact]
@@ -195,27 +222,87 @@ public sealed class EndpointTests(App _app) : TestBase<App>
 
         var client = _app.TranslationExchangeClient!;
         var targetLanguage = await TakeUnusedTargetLanguageAsync();
-        var putBody = new PutRequest
+        try
         {
-            BaseContentId = PublishedEnglishContentId,
-            LanguageCode = targetLanguage,
-            DisplayName = "Exchange draft idempotency",
-            TiptapJsonArrayString = FixtureTiptap,
-            As = TranslationExchangeWriteMode.Draft,
-        };
+            var putBody = new PutRequest
+            {
+                BaseContentId = PublishedEnglishContentId,
+                LanguageCode = targetLanguage,
+                DisplayName = TestDisplayName("draft idempotency"),
+                TiptapJsonArrayString = FixtureTiptap,
+                As = TranslationExchangeWriteMode.Draft,
+            };
 
-        var (firstResponse, firstResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(putBody);
-        firstResponse.StatusCode.Should().BeOneOf(HttpStatusCode.OK, HttpStatusCode.Conflict);
-        if (firstResponse.StatusCode == HttpStatusCode.Conflict)
-        {
-            return;
+            var (firstResponse, firstResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(putBody);
+            firstResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            firstResult!.Unchanged.Should().BeFalse();
+
+            var (secondResponse, secondResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(putBody);
+            secondResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            secondResult!.Unchanged.Should().BeTrue();
+            secondResult.VersionId.Should().Be(firstResult.VersionId);
         }
+        finally
+        {
+            await _app.DeleteTestTranslationAsync(
+                PublishedEnglishContentId,
+                targetLanguage,
+                TestContext.Current.CancellationToken);
+        }
+    }
 
-        firstResult!.Unchanged.Should().BeFalse();
+    /// <summary>
+    /// Pins human publish with CreateDraft=true: must not write a second Complete history row
+    /// (master behavior restored after the shared PublishHelper extract).
+    /// </summary>
+    [Fact]
+    public async Task Publish_CreateDraftTrue_DoesNotAddCompleteHistoryRow()
+    {
+        Assert.SkipWhen(_app.TranslationExchangeClient is null, "No TranslationExchange/All/Admin API key in database.");
 
-        var (secondResponse, secondResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(putBody);
-        secondResponse.StatusCode.Should().Be(HttpStatusCode.OK);
-        secondResult!.Unchanged.Should().BeTrue();
-        secondResult.VersionId.Should().Be(firstResult.VersionId);
+        var client = _app.TranslationExchangeClient!;
+        var targetLanguage = await TakeUnusedTargetLanguageAsync();
+        try
+        {
+            var (putResponse, putResult) = await client.PUTAsync<PutEndpoint, PutRequest, PutResponse>(
+                new PutRequest
+                {
+                    BaseContentId = PublishedEnglishContentId,
+                    LanguageCode = targetLanguage,
+                    DisplayName = TestDisplayName("publish create-draft guard"),
+                    TiptapJsonArrayString = FixtureTiptap,
+                    As = TranslationExchangeWriteMode.Published,
+                });
+            putResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            putResult.Should().NotBeNull();
+
+            var completeBefore = await _app.CountCompleteStatusHistoryAsync(
+                putResult!.VersionId,
+                TestContext.Current.CancellationToken);
+            completeBefore.Should().Be(1);
+
+            var publishResponse = await _app.PublisherClient.POSTAsync<PublishEndpoint, PublishRequest>(
+                new PublishRequest
+                {
+                    ContentId = putResult.ContentId,
+                    CreateDraft = true,
+                });
+            publishResponse.StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+            var completeAfter = await _app.CountCompleteStatusHistoryAsync(
+                putResult.VersionId,
+                TestContext.Current.CancellationToken);
+            completeAfter.Should().Be(1);
+
+            // Tear down also removes the draft CreateDraft opened on the published version.
+            // DeleteTestTranslationAsync removes the whole ResourceContent (all versions).
+        }
+        finally
+        {
+            await _app.DeleteTestTranslationAsync(
+                PublishedEnglishContentId,
+                targetLanguage,
+                TestContext.Current.CancellationToken);
+        }
     }
 }

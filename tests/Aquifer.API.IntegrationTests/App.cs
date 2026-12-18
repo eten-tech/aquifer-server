@@ -36,6 +36,15 @@ public sealed class App : AppFixture<Program>
 {
     private const int AquiferApiIntegrationTestsCompanyId = 26;
 
+    /// <summary>
+    /// Display-name prefix for translations created by TranslationExchange integration tests.
+    /// Delete helpers only remove rows whose every version uses this prefix.
+    /// </summary>
+    public const string TestTranslationDisplayNamePrefix = "[integration-test] ";
+
+    private const int PublishedEnglishContentIdForCleanup = 1890;
+    private static readonly TimeSpan s_staleTestTranslationAge = TimeSpan.FromHours(1);
+
     public HttpClient AnonymousClient { get; private set; } = null!;
     public HttpClient PublisherClient { get; private set; } = null!;
     public HttpClient ManagerClient { get; private set; } = null!;
@@ -54,6 +63,43 @@ public sealed class App : AppFixture<Program>
     /// </summary>
     private IHost Host { get; set; } = null!;
 
+    private int? _resolvedTranslationExchangeServiceUserId;
+
+    /// <summary>
+    /// Resolve a real Users.Id before the API host binds TranslationExchange options,
+    /// so ServiceUserId can stay init-only on the options class.
+    /// </summary>
+    protected override async ValueTask PreSetupAsync()
+    {
+        InitializeIntegrationTestAppHost();
+
+        var envOverride = Environment.GetEnvironmentVariable("TranslationExchange__ServiceUserId");
+        if (!string.IsNullOrWhiteSpace(envOverride) &&
+            int.TryParse(envOverride, out var envUserId) &&
+            envUserId > 0)
+        {
+            _resolvedTranslationExchangeServiceUserId = envUserId;
+            return;
+        }
+
+        using var scope = Host.Services.GetRequiredService<IServiceScopeFactory>().CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AquiferDbContext>();
+
+        var publisherEmail = GetTestUserEmail(UserRole.Publisher);
+        _resolvedTranslationExchangeServiceUserId = await dbContext.Users
+                .AsNoTracking()
+                .Where(u => u.Email == publisherEmail)
+                .Select(u => (int?)u.Id)
+                .FirstOrDefaultAsync(CancellationToken.None)
+            ?? await dbContext.Users
+                .AsNoTracking()
+                .OrderBy(u => u.Id)
+                .Select(u => (int?)u.Id)
+                .FirstOrDefaultAsync(CancellationToken.None)
+            ?? throw new InvalidOperationException(
+                "No Users row available to use as TranslationExchange:ServiceUserId.");
+    }
+
     /// <summary>
     /// The app is configured in <see cref="Program" /> before this method is called.
     /// Only use this method to override or extend existing host configuration.
@@ -67,15 +113,17 @@ public sealed class App : AppFixture<Program>
             builder.UseEnvironment(Environments.Development);
         }
 
-        // Placeholder so TranslationExchange binds; SetupAsync replaces with a real Users.Id.
-        // Override via TranslationExchange__ServiceUserId when needed.
+        // Resolved in PreSetupAsync (or env override) so options bind read-only after startup.
+        var serviceUserId = _resolvedTranslationExchangeServiceUserId?.ToString()
+            ?? Environment.GetEnvironmentVariable("TranslationExchange__ServiceUserId")
+            ?? "0";
+
         builder.ConfigureAppConfiguration((_, config) =>
         {
             config.AddInMemoryCollection(
                 new Dictionary<string, string?>
                 {
-                    ["TranslationExchange:ServiceUserId"] =
-                        Environment.GetEnvironmentVariable("TranslationExchange__ServiceUserId") ?? "0",
+                    ["TranslationExchange:ServiceUserId"] = serviceUserId,
                 });
         });
     }
@@ -98,7 +146,7 @@ public sealed class App : AppFixture<Program>
     {
         try
         {
-            InitializeIntegrationTestAppHost();
+            // Host is initialized in PreSetupAsync so ServiceUserId can bind via configuration.
 
             // Get an auth service using the API's configuration (NOT the integration test project's configuration) in order to
             // use the management API to set the test user password.
@@ -154,11 +202,6 @@ public sealed class App : AppFixture<Program>
                 testUserBearerTokenByRoleMap[UserRole.CommunityReviewer],
                 true);
 
-            await ConfigureTranslationExchangeServiceUserIdAsync(
-                apiSetupScope.ServiceProvider,
-                integrationTestAquiferDbContext,
-                CancellationToken.None);
-
             var translationExchangeApiKey = await integrationTestAquiferDbContext.ApiKeys
                 .AsNoTracking()
                 .Where(k => k.Scope == ApiKeyScope.TranslationExchange ||
@@ -171,6 +214,9 @@ public sealed class App : AppFixture<Program>
             {
                 TranslationExchangeClient = CreateClient(translationExchangeApiKey, shouldBypassCaching: true);
             }
+
+            // Remove leftovers from cancelled/crashed runs; age gate avoids racing a concurrent CI run.
+            await SweepStaleTestTranslationsAsync(PublishedEnglishContentIdForCleanup, CancellationToken.None);
         }
         catch (Exception e)
         {
@@ -197,7 +243,8 @@ public sealed class App : AppFixture<Program>
     /// <summary>
     /// ISO 639-3 codes that exist in Languages and have no Text ResourceContent yet for
     /// the resource behind <paramref name="baseContentId"/> (avoids 400 unknown language
-    /// and reduces 409 collisions with human drafts).
+    /// and reduces 409 collisions with human drafts). Codes are shuffled so concurrent
+    /// CI runs are less likely to claim the same language.
     /// </summary>
     public async Task<IReadOnlyList<string>> GetUnusedTranslationTargetLanguageCodesAsync(
         int baseContentId,
@@ -224,55 +271,146 @@ public sealed class App : AppFixture<Program>
         var codes = await dbContext.Languages
             .AsNoTracking()
             .Where(l => !occupiedLanguageIds.Contains(l.Id))
-            .OrderBy(l => l.Id)
             .Select(l => l.ISO6393Code)
-            .Take(count)
             .ToListAsync(ct);
 
-        if (codes.Count < count)
+        // Random order so parallel CI runs do not always take the same lowest ids.
+        var selected = codes
+            .OrderBy(_ => Random.Shared.Next())
+            .Take(count)
+            .ToList();
+
+        if (selected.Count < count)
         {
             throw new InvalidOperationException(
-                $"Need {count} unused target languages for ResourceContent {baseContentId}, found {codes.Count}.");
+                $"Need {count} unused target languages for ResourceContent {baseContentId}, found {selected.Count}.");
         }
 
-        return codes;
+        return selected;
     }
 
     /// <summary>
-    /// QA DBs do not guarantee Users.Id = 1. Resolve a real id (env override, publisher
-    /// integration user, or any Users row) and assign it on the API options instance.
+    /// Deletes a Text translation for <paramref name="baseContentId"/> + language when every
+    /// version display name uses <see cref="TestTranslationDisplayNamePrefix"/>. Cascades to
+    /// versions and history via EF delete behaviors.
     /// </summary>
-    private static async Task ConfigureTranslationExchangeServiceUserIdAsync(
-        IServiceProvider apiServices,
-        AquiferDbContext dbContext,
-        CancellationToken ct)
+    public async Task DeleteTestTranslationAsync(
+        int baseContentId,
+        string languageCode,
+        CancellationToken ct = default)
     {
-        var options = apiServices.GetRequiredService<IOptions<API.Configuration.ConfigurationOptions>>().Value;
-        if (options.TranslationExchange is null)
+        using var scope = Services.GetRequiredService<IServiceScopeFactory>().CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AquiferDbContext>();
+
+        var resourceId = await ResolveResourceIdAsync(dbContext, baseContentId, ct);
+        var normalizedLanguage = languageCode.Trim().ToLowerInvariant();
+
+        var ids = await FindPrefixedTestTranslationIdsAsync(
+            dbContext,
+            resourceId,
+            normalizedLanguage,
+            olderThan: null,
+            ct);
+
+        if (ids.Count == 0)
         {
-            throw new InvalidOperationException("TranslationExchange options must be configured for integration tests.");
+            // Already gone (idempotent teardown) or never created — both fine for finally blocks.
+            return;
         }
 
-        if (options.TranslationExchange.ServiceUserId > 0 &&
-            await dbContext.Users.AsNoTracking().AnyAsync(u => u.Id == options.TranslationExchange.ServiceUserId, ct))
+        await dbContext.ResourceContents
+            .Where(rc => ids.Contains(rc.Id))
+            .ExecuteDeleteAsync(ct);
+    }
+
+    /// <summary>
+    /// Count Complete status-history rows for a version (used by Publish CreateDraft guards).
+    /// </summary>
+    public async Task<int> CountCompleteStatusHistoryAsync(int versionId, CancellationToken ct = default)
+    {
+        using var scope = Services.GetRequiredService<IServiceScopeFactory>().CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AquiferDbContext>();
+
+        return await dbContext.ResourceContentVersionStatusHistory
+            .AsNoTracking()
+            .CountAsync(
+                h => h.ResourceContentVersionId == versionId && h.Status == ResourceContentStatus.Complete,
+                ct);
+    }
+
+    private async Task SweepStaleTestTranslationsAsync(int baseContentId, CancellationToken ct)
+    {
+        using var scope = Services.GetRequiredService<IServiceScopeFactory>().CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AquiferDbContext>();
+
+        var resourceId = await dbContext.ResourceContents
+            .AsNoTracking()
+            .Where(rc => rc.Id == baseContentId)
+            .Select(rc => (int?)rc.ResourceId)
+            .SingleOrDefaultAsync(ct);
+
+        if (resourceId is null)
         {
             return;
         }
 
-        var publisherEmail = GetTestUserEmail(UserRole.Publisher);
-        var serviceUserId = await dbContext.Users
-                .AsNoTracking()
-                .Where(u => u.Email == publisherEmail)
-                .Select(u => (int?)u.Id)
-                .FirstOrDefaultAsync(ct)
-            ?? await dbContext.Users
-                .AsNoTracking()
-                .OrderBy(u => u.Id)
-                .Select(u => (int?)u.Id)
-                .FirstOrDefaultAsync(ct)
-            ?? throw new InvalidOperationException("No Users row available to use as TranslationExchange:ServiceUserId.");
+        var cutoff = DateTime.UtcNow - s_staleTestTranslationAge;
+        var ids = await FindPrefixedTestTranslationIdsAsync(
+            dbContext,
+            resourceId.Value,
+            languageCode: null,
+            olderThan: cutoff,
+            ct);
 
-        options.TranslationExchange.ServiceUserId = serviceUserId;
+        if (ids.Count == 0)
+        {
+            return;
+        }
+
+        await dbContext.ResourceContents
+            .Where(rc => ids.Contains(rc.Id))
+            .ExecuteDeleteAsync(ct);
+    }
+
+    private static async Task<int> ResolveResourceIdAsync(
+        AquiferDbContext dbContext,
+        int baseContentId,
+        CancellationToken ct)
+    {
+        return await dbContext.ResourceContents
+                .AsNoTracking()
+                .Where(rc => rc.Id == baseContentId)
+                .Select(rc => (int?)rc.ResourceId)
+                .SingleOrDefaultAsync(ct)
+            ?? throw new InvalidOperationException($"ResourceContent {baseContentId} not found.");
+    }
+
+    private static async Task<List<int>> FindPrefixedTestTranslationIdsAsync(
+        AquiferDbContext dbContext,
+        int resourceId,
+        string? languageCode,
+        DateTime? olderThan,
+        CancellationToken ct)
+    {
+        var query = dbContext.ResourceContents
+            .AsNoTracking()
+            .Where(rc =>
+                rc.ResourceId == resourceId &&
+                rc.MediaType == ResourceContentMediaType.Text &&
+                rc.Versions.Any() &&
+                rc.Versions.All(v => v.DisplayName.StartsWith(TestTranslationDisplayNamePrefix)));
+
+        if (languageCode is not null)
+        {
+            query = query.Where(rc => rc.Language.ISO6393Code == languageCode);
+        }
+
+        if (olderThan is not null)
+        {
+            query = query.Where(rc => rc.Created < olderThan);
+        }
+
+        return await query.Select(rc => rc.Id).ToListAsync(ct);
     }
 
     private HttpClient CreateClient(string? apiKey = null, string? bearerToken = null, bool shouldBypassCaching = false)

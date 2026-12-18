@@ -117,6 +117,11 @@ Behavior:
    - `as: draft` matching the published version when no draft is open
    - `as: published` matching the published version when no draft is open
 
+Two simultaneous first-time PUTs for the same language can both insert;
+one then fails on the unique index `(ResourceId, LanguageId, MediaType)`
+with a 500. Relay should retry — a repeat call becomes an update or
+no-op.
+
 `as` is required. There is no default.
 
 ### Shared publish helper
@@ -150,14 +155,19 @@ history row are written only when `CreateDraft` is false;
 ### Tests
 
 - Unit (`Aquifer.Common.UnitTests` / `Aquifer.API.UnitTests`): scope check;
-  load-format mapping; PUT validator; idempotent write decision matrix;
+  load-format mapping; PUT validator;
+  `TranslationExchangeHelpers.FindUnchangedVersion` decision matrix;
   human-owned draft conflict; middleware route-scope overrides; Tiptap
   publish-sanitize fixture round-trip (bibleReference / resourceReference).
 - Integration (`Aquifer.API.IntegrationTests`): read published content;
   write draft; write published; repeat write is unchanged; missing key →
-  401; InternalApi-only key → 401; invalid Tiptap → 400. Happy-path
-  write/read tests run when a TranslationExchange/All/Admin key exists
-  in the database.
+  401; InternalApi-only key → 401; invalid Tiptap → 400; human Publish
+  with `CreateDraft = true` does not add a second Complete history row.
+  Happy-path write/read tests run when a TranslationExchange/All/Admin
+  key exists in the database. Write tests use a
+  `[integration-test] ` display-name prefix and delete the created
+  `ResourceContent` in `finally` (plus an age-gated fixture sweep) so
+  the shared CI database is not left with permanent translations.
 
 ## Deliberate omissions
 

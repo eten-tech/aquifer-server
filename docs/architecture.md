@@ -14,7 +14,7 @@ rate-limiting/caching policies independently.
 
 | App | Audience | Auth | Local port | Production |
 |---|---|---|---|---|
-| `Aquifer.API` | Internal apps: content-manager-web, well-web, marketing site | Auth0 JWT (users) **or** API key (scope `InternalApi`); `/marketing` routes are API-key-only | 5257 | `api-bn.aquifer.bible` |
+| `Aquifer.API` | Internal apps: content-manager-web, well-web, marketing site | Auth0 JWT (users) **or** API key (scope `InternalApi`); `/marketing` routes are API-key-only; `/resources/content/{id}/translation-exchange` requires scope `TranslationExchange` (or `All` / `Admin`) | 5257 | `api-bn.aquifer.bible` |
 | `Aquifer.Public.API` | External consumers of Aquifer content | API key (scope `PublicApi`) | 5187 | `api.aquifer.bible` |
 | `Aquifer.Well.API` | bible-well mobile app (discontinued — see [ecosystem.md](ecosystem.md)) | API key (scope `WellApi`) | 5139 | `api-well.aquifer.bible` |
 

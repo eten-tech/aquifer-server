@@ -126,6 +126,54 @@ public static class Helpers
         version.Content = JsonUtilities.DefaultSerialize(deserializedContent);
     }
 
+    /// <summary>
+    /// Shared publish core for human Publish and Relay translation-exchange (GAI-11824).
+    /// Does not mutate <see cref="ResourceContentEntity.ContentUpdated"/>.
+    /// </summary>
+    public static async Task PublishVersionAsync(
+        AquiferDbContext dbContext,
+        IResourceHistoryService historyService,
+        ResourceContentVersionEntity version,
+        int actingUserId,
+        bool markComplete,
+        CancellationToken ct)
+    {
+        var contentId = version.ResourceContentId;
+        var (_, currentlyPublishedVersion, _) =
+            await GetResourceContentVersionsAsync(contentId, dbContext, ct);
+
+        if (currentlyPublishedVersion is not null && currentlyPublishedVersion.Id != version.Id)
+        {
+            currentlyPublishedVersion.IsPublished = false;
+        }
+
+        version.IsDraft = false;
+        version.IsPublished = true;
+        SanitizeTiptapContent(version);
+
+        if (version.AssignedUserId is not null)
+        {
+            await historyService.AddSnapshotHistoryAsync(
+                version,
+                version.AssignedUserId,
+                version.ResourceContent.Status,
+                ct);
+            version.AssignedUserId = null;
+            await historyService.AddAssignedUserHistoryAsync(version, null, actingUserId, ct);
+        }
+
+        if (markComplete)
+        {
+            var resourceContent = await dbContext.ResourceContents
+                    .AsTracking()
+                    .FirstOrDefaultAsync(x => x.Id == contentId, ct) ??
+                throw new InvalidOperationException($"ResourceContent {contentId} not found.");
+            resourceContent.Status = ResourceContentStatus.Complete;
+
+            await historyService.AddStatusHistoryAsync(version, ResourceContentStatus.Complete, actingUserId, ct);
+        }
+    }
+
     public static async Task<Dictionary<int, List<(int? UserId, DateTime Created)>>>
         GetLastUserAssignmentsByResourceContentVersionIdMapAsync(
             IEnumerable<int> resourceContentVersionIds,
